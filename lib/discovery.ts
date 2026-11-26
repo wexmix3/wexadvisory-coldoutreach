@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { fetchHtml } from './scraper'
 import { enrichProspect, nameFitsEmail, type EnrichmentResult } from './enrichment'
+import { pickComplaintReviews, type PlaceReview } from './reviews'
 
 export interface DiscoveredProspect {
   business_name: string
@@ -18,6 +19,9 @@ export interface DiscoveredProspect {
   fit_score: number
   custom_intro: string
   pain_signal: string
+  // A recent 1-2 star Google review about slow replies, quoted word for word (B-312).
+  review_signal: string | null
+  review_signal_date: string | null
 }
 
 // Candidates where Hunter found no named contact (not a quota outage — a genuine
@@ -37,6 +41,7 @@ interface NewPlace {
   displayName?: { text: string }
   websiteUri?: string
   formattedAddress?: string
+  reviews?: PlaceReview[]
 }
 
 interface FoundEmail {
@@ -280,6 +285,7 @@ async function scoreCandidates(candidates: Candidate[], category: string, city: 
         city: parseCity(address) || city,
         state: parseState(address),
         website: candidate.place.websiteUri!,
+        complaint_reviews: pickComplaintReviews(candidate.place.reviews),
       })
       if (enrichment) scored.push({ ...candidate, fit_score: enrichment.fit_score, enrichment })
     }
@@ -305,7 +311,10 @@ export async function getPlaces(city: string, category: string): Promise<NewPlac
     headers: {
       'Content-Type': 'application/json',
       'X-Goog-Api-Key': apiKey,
-      'X-Goog-FieldMask': 'places.id,places.displayName,places.websiteUri,places.formattedAddress',
+      // places.reviews moves this from the Text Search Enterprise SKU (websiteUri) to
+      // Enterprise + Atmosphere: $40 vs $35 per 1,000, first 1,000 a month free. About
+      // 22 searches a month, so $0 in practice (Google pricing page, checked 2026-11-23).
+      'X-Goog-FieldMask': 'places.id,places.displayName,places.websiteUri,places.formattedAddress,places.reviews',
     },
     body: JSON.stringify({ textQuery: `${category} in ${city}`, pageSize: 20 }),
   })
@@ -333,6 +342,7 @@ export async function discoverProspects(city: string, category: string, options:
   scored: number
   scoringFailed: number
   belowFit: number
+  reviewSignals: number
   lookedUp: number
   hunterQuotaExhausted: boolean
 }> {
@@ -419,6 +429,8 @@ export async function discoverProspects(city: string, category: string, options:
       fit_score: enrichment.fit_score,
       custom_intro: enrichment.custom_intro,
       pain_signal: enrichment.pain_signal,
+      review_signal: enrichment.review_signal?.quote ?? null,
+      review_signal_date: enrichment.review_signal?.date ?? null,
     })
   }
 
@@ -432,6 +444,8 @@ export async function discoverProspects(city: string, category: string, options:
     // Model failure, timeout or the enrichment quality gate. Not looked up this run.
     scoringFailed: attempted - scored.length,
     belowFit: scored.filter(c => c.fit_score < MIN_FIT_SCORE).length,
+    // Scored candidates whose reviews held a confirmed slow-reply complaint (B-312).
+    reviewSignals: scored.filter(c => c.enrichment.review_signal).length,
     lookedUp: chosen.length,
     hunterQuotaExhausted,
   }

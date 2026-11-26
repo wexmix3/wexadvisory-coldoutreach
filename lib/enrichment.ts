@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk"
 import { fetchHtml, stripHtml } from "./scraper"
+import { formatReviewsForPrompt, validateReviewSignal, type ComplaintReview, type ReviewSignal } from "./reviews"
 
 // Shared by trigger/enrich-prospects.ts (the weekday cron) and
 // scripts/backfill-contact-names.ts, so the prompt cannot drift between them.
@@ -19,6 +20,9 @@ export interface EnrichmentResult {
   // Validated against the scraped text by validateOwnerFirstName(); null when the
   // site names nobody, the scrape failed, or the model's answer is not in the text.
   contact_first_name: string | null
+  // A recent low-star Google review complaining about replies, quoted word for word
+  // (checked by validateReviewSignal). Null when there were no such reviews or none fit.
+  review_signal: ReviewSignal | null
 }
 
 export interface EnrichableProspect {
@@ -28,13 +32,20 @@ export interface EnrichableProspect {
   city: string | null
   state: string | null
   website: string | null
+  // Only discovery has these (from Google Places); the enrich cron does not.
+  complaint_reviews?: ComplaintReview[]
 }
+
+// Added to fit_score in code when a review complaint is confirmed, so the bump
+// cannot be skipped or exaggerated by the model.
+export const REVIEW_SIGNAL_FIT_BONUS = 10
 
 interface RawEnrichment {
   fit_score: number
   custom_intro?: string
   pain_signal?: string
   owner_first_name?: string | null
+  review_quote?: string | null
 }
 
 function extractJson(raw: string): RawEnrichment {
@@ -114,7 +125,7 @@ async function callClaude(client: Anthropic, systemPrompt: string, userPrompt: s
     try {
       const message = await client.messages.create({
         model: "claude-haiku-4-5-20251001",
-        max_tokens: 260,
+        max_tokens: 340,
         // Instructions are identical across every prospect in a batch — cached
         // as a system block so only the first call in a run (within the 5-min
         // TTL) pays full input price for it; the rest read it back at 0.1x.
@@ -184,8 +195,9 @@ Reply with valid JSON only — no prose, no markdown:
 {
   "fit_score": <integer 0-100>,
   "custom_intro": "<1-2 sentences referencing something specific about this business — a service they likely offer, a manual process typical for their industry, or a pain point implied by their site>",
-  "pain_signal": "<5-10 word phrase naming the specific manual process>",
-  "owner_first_name": <first name of the owner, founder, principal or managing partner, copied exactly from the website context, or null if the context does not name one>
+  "pain_signal": "<5-10 word phrase naming the specific manual process; if review_quote is not null, the task the business's own staff are falling behind on, behind that complaint>",
+  "owner_first_name": <first name of the owner, founder, principal or managing partner, copied exactly from the website context, or null if the context does not name one>,
+  "review_quote": <only if Google reviews are given: the phrase from one review saying the business is slow to reply, does not return calls or messages, is hard to reach, or drops follow-up, copied word for word (under 25 words); otherwise null>
 }
 
 fit_score guidelines:
@@ -194,7 +206,7 @@ fit_score guidelines:
 - 40-59: Mixed signals
 - 20-39: Some automation already in place
 - 0-19: Tech-forward, wrong fit, or site had no useful content
-- If a careers/jobs page was found with open roles, raise score by 10-15 points (active hiring = budget available)
+- Raise score by 10-15 points if a careers/jobs page lists open roles (budget available) or the site tells customers to call to book (no online booking)
 - If the about page mentions a small team or founder-run business, raise score — these are the ideal buyers
 
 custom_intro must feel human and specific, and must NOT start with "I noticed" — vary the opening every time. Bad (generic): "Most businesses waste hours on manual tasks." Bad (formulaic, do not imitate this opener): "I noticed Peak Pilates still handles class waitlists manually." Good examples — study the variety of openings, don't default to any single pattern:
@@ -213,17 +225,27 @@ export async function enrichProspect(client: Anthropic, prospect: EnrichablePros
     : `Website: ${prospect.website ?? "not available"} (could not be scraped — base your response on industry knowledge)`
 
   // Only the per-prospect specifics — everything that actually varies call to call.
+  const reviews = prospect.complaint_reviews ?? []
+  const reviewSection = reviews.length ? `\nGoogle reviews (1-2 stars, last 12 months):\n${formatReviewsForPrompt(reviews)}` : ""
   const userPrompt = `Business: ${prospect.business_name} | Industry: ${prospect.industry ?? "unknown"} | Location: ${location || "unknown"}
-${websiteSection}`
+${websiteSection}${reviewSection}`
 
   const parsed = await callClaude(client, SYSTEM_PROMPT, userPrompt)
   if (!parsed) return null
 
+  const review_signal = validateReviewSignal(parsed.review_quote, reviews)
+  // A rejected quote is dropped, not fatal, but it has to be visible in the logs or a
+  // too-strict check would quietly zero out the signal.
+  if (!review_signal && typeof parsed.review_quote === "string" && parsed.review_quote.trim() && !/^(null|none|n\/a)$/i.test(parsed.review_quote.trim())) {
+    console.warn(`[enrichment] review_quote rejected for ${prospect.business_name} (not word for word in the reviews shown): ${JSON.stringify(parsed.review_quote).slice(0, 240)}`)
+  }
+  const modelFit = Math.round(parsed.fit_score) + (review_signal ? REVIEW_SIGNAL_FIT_BONUS : 0)
   const result: EnrichmentResult = {
-    fit_score: Math.max(0, Math.min(100, Math.round(parsed.fit_score))),
+    fit_score: Math.max(0, Math.min(100, modelFit)),
     custom_intro: parsed.custom_intro?.trim() ?? "",
     pain_signal: parsed.pain_signal?.trim() ?? "",
     contact_first_name: validateOwnerFirstName(parsed.owner_first_name, siteContext),
+    review_signal,
   }
 
   const qualityIssue = checkEnrichmentQuality(result, prospect.business_name)
