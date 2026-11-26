@@ -195,7 +195,7 @@ Reply with valid JSON only — no prose, no markdown:
 {
   "fit_score": <integer 0-100>,
   "custom_intro": "<1-2 sentences referencing something specific about this business — a service they likely offer, a manual process typical for their industry, or a pain point implied by their site>",
-  "pain_signal": "<5-10 word phrase naming the specific manual process; if review_quote is not null, the task the business's own staff are falling behind on, behind that complaint>",
+  "pain_signal": "<5-10 word noun phrase naming the specific manual process, written to complete 'a few hours every week still go to ...' (no semicolons, not a sentence); if review_quote is not null, the work behind that complaint>",
   "owner_first_name": <first name of the owner, founder, principal or managing partner, copied exactly from the website context, or null if the context does not name one>,
   "review_quote": <only if Google reviews are given: the phrase from one review saying the business is slow to reply, does not return calls or messages, is hard to reach, or drops follow-up, copied word for word (under 25 words); otherwise null>
 }
