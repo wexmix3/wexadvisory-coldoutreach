@@ -39,7 +39,9 @@ export interface EnrichableProspect {
 // Added to fit_score in code when a review complaint is confirmed, so the bump
 // cannot be skipped or exaggerated by the model.
 export const REVIEW_SIGNAL_FIT_BONUS = 10
-const REVIEW_TALK = /\b(reviews?|reviewers?|ratings?|rated|stars?|yelp|complain(t|ts|ed|ing)?)\b/i
+// Complaint/review language only: "contract review" or "document review" are real manual
+// processes for law and accounting firms and must pass (reviewer finding, 11-25).
+const REVIEW_TALK = /\b(complain\w*|yelp|(google|online|customer|bad|negative|recent) reviews?|reviewers?|ratings?|(one|two|1|2)[- ]stars?)\b/i
 
 interface RawEnrichment {
   fit_score: number

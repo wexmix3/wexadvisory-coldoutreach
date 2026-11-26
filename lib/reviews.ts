@@ -28,7 +28,8 @@ const MAX_REVIEW_CHARS = 600 // 400 cut Keyrenter's real complaint mid-sentence 
 const MIN_QUOTE_CHARS = 12
 const MAX_QUOTE_CHARS = 200
 
-const normalise = (s: string) => s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim()
+// All quote marks become ' on both sides: the prompt asks for single quotes inside the quote.
+const normalise = (s: string) => s.toLowerCase().replace(/[‘’“”"]/g, "'").replace(/\s+/g, ' ').trim()
 
 // The low-star reviews from the last year that the model gets to read, newest first.
 // Praise ("immediate responses") never reaches the model, so it cannot be misread as a complaint.
