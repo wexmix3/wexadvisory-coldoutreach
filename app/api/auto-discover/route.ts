@@ -76,6 +76,13 @@ export async function GET(req: NextRequest) {
   }
 
   const sbCap = getSupabaseAdmin()
+  // The insert below writes review_signal (migration 025). Without the column every insert
+  // fails, but only after Places, Haiku and Hunter lookups are spent, so check first.
+  const { error: schemaErr } = await sbCap.from('prospects').select('review_signal, review_signal_date').limit(0)
+  if (schemaErr) {
+    console.error('auto-discover: prospects.review_signal missing (apply migration 025):', schemaErr.message)
+    return NextResponse.json({ error: `prospects.review_signal missing, apply migration 025: ${schemaErr.message}` }, { status: 500 })
+  }
   if (await monthlyDiscoveryAddsExceeded(sbCap)) {
     return NextResponse.json({
       skipped: true,

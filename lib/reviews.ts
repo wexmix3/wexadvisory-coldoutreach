@@ -36,6 +36,7 @@ export function pickComplaintReviews(reviews: PlaceReview[] | undefined, now: Da
   if (!Array.isArray(reviews)) return []
   const cutoff = now.getTime() - MAX_AGE_DAYS * 86_400_000
   return reviews
+    .filter((r): r is PlaceReview => !!r && typeof r === 'object')
     .map(r => ({
       stars: typeof r.rating === 'number' ? r.rating : NaN,
       time: r.publishTime ? Date.parse(r.publishTime) : NaN,
@@ -50,7 +51,9 @@ export function pickComplaintReviews(reviews: PlaceReview[] | undefined, now: Da
 // A review cut mid-word lets the model quote half a word ("chasing them down for upd").
 function cutAtWord(text: string, max: number): string {
   if (text.length <= max) return text
-  const cut = text.slice(0, max)
+  let cut = text.slice(0, max)
+  // Never end on half an emoji: a lone surrogate can break the request JSON.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
   const lastSpace = cut.lastIndexOf(' ')
   return `${(lastSpace > max / 2 ? cut.slice(0, lastSpace) : cut).trim()}...`
 }

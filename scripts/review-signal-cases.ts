@@ -42,6 +42,9 @@ check(pickComplaintReviews([{ ...realOneStar, publishTime: undefined }], NOW).le
 check(pickComplaintReviews([{ ...realOneStar, publishTime: '2026-12-25T00:00:00Z' }], NOW).length === 0, 'future date is dropped')
 check(pickComplaintReviews([{ rating: 1, publishTime: '2026-11-01T00:00:00Z', text: { text: 'Bad.' } }], NOW).length === 0, 'too short to quote is dropped')
 check(pickComplaintReviews(undefined, NOW).length === 0, 'no reviews field')
+check(pickComplaintReviews([null as unknown as PlaceReview, realOneStar], NOW).length === 1, 'a null entry is skipped, not thrown (reviewer NIT 1)')
+const emojiCut = pickComplaintReviews([{ ...realOneStar, text: { text: 'x' + '\u{1F621}'.repeat(400) } }], NOW)[0].text
+check(!/[\uD800-\uDBFF]\.\.\.$/.test(emojiCut), 'a cut never leaves half an emoji before "..." (reviewer NIT 2)')
 check(pickComplaintReviews(Array(6).fill(realOneStar), NOW).length === 3, 'at most 3 reviews')
 check(pickComplaintReviews([{ ...realOneStar, text: { text: 'x'.repeat(900) } }], NOW)[0].text.length === 603, 'one unbroken 900-char word is cut at 600 plus "..."')
 const longReal = { ...realOneStar, text: { text: (byName('Humanitary Medical Center Tampa').find(r => r.publishTime?.startsWith('2026-07-27'))!.text!.text as string) } }
