@@ -30,8 +30,31 @@ Not the right person, or not interested? Reply "no" and I won''t follow up.',
 true, true)
 ON CONFLICT (type, variant) DO NOTHING;
 
--- Check: v7, v9 and v10 are the active initials.
+-- Follow-ups are picked at random, independent of the first email. followup1 v6 says "I offered
+-- to send two or three specific ways to automate {{pain_signal}}", which is false after v10
+-- (verifier, 11-25). Retire it, never delete (email_log keeps every sent body), and add v7,
+-- which is true after v7, v9 or v10.
+UPDATE templates SET active = false
+WHERE type = 'followup1' AND variant = 6;
+INSERT INTO templates (type, variant, subject, body_html, is_plain_text, active) VALUES
+('followup1', 7, 'one more on {{business_name}}',
+'Hi {{contact_name}},
+
+Quick follow-up on my note about {{pain_signal}} at {{business_name}}.
+
+The offer stands, it''s free and there is no call involved. Reply "yes" and I''ll send it this week.
+
+Max Wexley
+Wex Advisory, New York
+(224) 247-1940
+Wex Advisory LLC, 418 Broadway, Ste N, Albany, NY 12207
+
+Not interested? Reply "no" and I won''t follow up.',
+true, true)
+ON CONFLICT (type, variant) DO NOTHING;
+
+-- Check: initials v7, v9, v10 active; followup1 v5 and v7 active, v6 inactive.
 SELECT type, variant, active, left(body_html, 90) AS opening
 FROM templates
-WHERE type = 'initial' AND active
-ORDER BY variant;
+WHERE (type = 'initial' AND active) OR (type = 'followup1' AND variant IN (5, 6, 7))
+ORDER BY type, variant;
