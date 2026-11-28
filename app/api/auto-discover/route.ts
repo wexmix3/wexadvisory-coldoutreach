@@ -76,6 +76,13 @@ export async function GET(req: NextRequest) {
   }
 
   const sbCap = getSupabaseAdmin()
+  // The insert below writes review_signal (migration 025). Without the column every insert
+  // fails, but only after Places, Haiku and Hunter lookups are spent, so check first.
+  const { error: schemaErr } = await sbCap.from('prospects').select('review_signal, review_signal_date').limit(0)
+  if (schemaErr) {
+    console.error('auto-discover: prospects.review_signal missing (apply migration 025):', schemaErr.message)
+    return NextResponse.json({ error: `prospects.review_signal missing, apply migration 025: ${schemaErr.message}` }, { status: 500 })
+  }
   if (await monthlyDiscoveryAddsExceeded(sbCap)) {
     return NextResponse.json({
       skipped: true,
@@ -89,7 +96,7 @@ export async function GET(req: NextRequest) {
   let prospects: Awaited<ReturnType<typeof discoverProspects>>['prospects'] = []
   let unresolved: Awaited<ReturnType<typeof discoverProspects>>['unresolved'] = []
   let placesFound = 0
-  let funnel = { withWebsite: 0, alreadyKnown: 0, scored: 0, scoringFailed: 0, belowFit: 0, lookedUp: 0, hunterQuotaExhausted: false }
+  let funnel = { withWebsite: 0, alreadyKnown: 0, scored: 0, scoringFailed: 0, belowFit: 0, reviewSignals: 0, lookedUp: 0, hunterQuotaExhausted: false }
 
   try {
     const result = await discoverProspects(city, category, { knownPlaceIds: knownPlaceIdsFrom(sbCap) })
@@ -102,6 +109,7 @@ export async function GET(req: NextRequest) {
       scored: result.scored,
       scoringFailed: result.scoringFailed,
       belowFit: result.belowFit,
+      reviewSignals: result.reviewSignals,
       lookedUp: result.lookedUp,
       hunterQuotaExhausted: result.hunterQuotaExhausted,
     }
@@ -152,6 +160,9 @@ export async function GET(req: NextRequest) {
       fit_score: p.fit_score,
       custom_intro: p.custom_intro,
       pain_signal: p.pain_signal,
+      // Columns added by migration 025, which must be applied before this deploys.
+      review_signal: p.review_signal,
+      review_signal_date: p.review_signal_date,
       enrichment_status: 'done',
       enriched_at: new Date().toISOString(),
     })
