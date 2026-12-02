@@ -4,6 +4,7 @@ import { OWNER_TAG } from '@/lib/owner-finder'
 import { REAPPROACH_TAG } from '@/lib/reapproach'
 import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
 import { syncManualPitches, manualSummaryLines, MANUAL_LOG_PREFIX } from '@/lib/manual-sync'
+import { syncNotionCrm } from '@/lib/notion-crm-sync'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -60,13 +61,16 @@ async function sendNotificationEmail(
   last_sent_at: string | null,
   date: string,
   supply: Supply,
-  manual: { text: string; failed: boolean; newReply: boolean }
+  manual: { text: string; failed: boolean; newReply: boolean },
+  crm: { text: string; failed: boolean }
 ): Promise<void> {
   const apiKey = process.env.RESEND_CONFIRMATION_API_KEY
   if (!apiKey) throw new Error('RESEND_CONFIRMATION_API_KEY not configured')
 
   const noActivity = total_sent === 0 && total_failed === 0
-  const flag = manual.failed ? '⚠️ Pitch sync failed · ' : manual.newReply ? 'New reply to a hand-sent pitch · ' : ''
+  const flag = (manual.failed ? '⚠️ Pitch sync failed · ' : manual.newReply ? 'New reply to a hand-sent pitch · ' : '')
+    + (crm.failed ? '⚠️ Notion sync failed · ' : '')
+  const syncText = `${manual.text}\n\n${crm.text}`
   const subject = noActivity
     ? `Outreach: ${flag}⚠️ No sends today · ${date}`
     : `Outreach: ${flag}${total_sent} sent today · ${date}`
@@ -80,8 +84,8 @@ async function sendNotificationEmail(
     .join('\n')
 
   const body = noActivity
-    ? `No outreach emails were sent today (${date}).\n\nThe 2pm UTC cron may not have run, or there were no prospects queued.\n\n${supplyLines(supply)}\n\n${manual.text}\n\nCheck the dashboard: https://outreach-tool-inky.vercel.app`
-    : `Date: ${date}\nSent: ${total_sent}\nFailed: ${total_failed}\n${lastSentLine}\n\nBreakdown:\n${breakdownRows}\n\n${supplyLines(supply)}\n\n${manual.text}\n\nDashboard: https://outreach-tool-inky.vercel.app`
+    ? `No outreach emails were sent today (${date}).\n\nThe 2pm UTC cron may not have run, or there were no prospects queued.\n\n${supplyLines(supply)}\n\n${syncText}\n\nCheck the dashboard: https://outreach-tool-inky.vercel.app`
+    : `Date: ${date}\nSent: ${total_sent}\nFailed: ${total_failed}\n${lastSentLine}\n\nBreakdown:\n${breakdownRows}\n\n${supplyLines(supply)}\n\n${syncText}\n\nDashboard: https://outreach-tool-inky.vercel.app`
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -194,10 +198,23 @@ export async function GET(req: NextRequest) {
       manual.failed = true
       manual.text = `Hand-sent pitch sync FAILED: ${err instanceof Error ? err.message : 'Unknown'}`
     }
+    // Notion CRM (lib/notion-crm-sync.ts): runs after the pitch sync so today's sends and replies are in it.
+    // Same rule: a failure goes into the subject and the route returns 500. Capped at 20 s.
+    const crm = { text: '', failed: false }
     try {
-      await sendNotificationEmail(total_sent, total_failed, by_template, last_sent_at, date, supply, manual)
-      if (manual.failed) return NextResponse.json({ ...payload, notified: true, manual_sync_error: manual.text }, { status: 500 })
-      return NextResponse.json({ ...payload, notified: true, manual: manual.text })
+      const r = await Promise.race([
+        syncNotionCrm(sb, true),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 20 s')), 20_000)),
+      ])
+      crm.text = r.summary
+    } catch (err) {
+      crm.failed = true
+      crm.text = `Notion CRM sync FAILED: ${err instanceof Error ? err.message : 'Unknown'}`
+    }
+    try {
+      await sendNotificationEmail(total_sent, total_failed, by_template, last_sent_at, date, supply, manual, crm)
+      if (manual.failed || crm.failed) return NextResponse.json({ ...payload, notified: true, manual_sync_error: manual.failed ? manual.text : undefined, crm_sync_error: crm.failed ? crm.text : undefined }, { status: 500 })
+      return NextResponse.json({ ...payload, notified: true, manual: manual.text, crm: crm.text })
     } catch (err) {
       return NextResponse.json(
         { ...payload, notified: false, notify_error: err instanceof Error ? err.message : 'Unknown' },
