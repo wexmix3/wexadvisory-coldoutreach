@@ -1,5 +1,5 @@
 import { SupabaseClient } from '@supabase/supabase-js'
-import { planRow, campaignStats, type CrmProspect, type CrmRow, type CrmFields } from './crm-plan'
+import { planRow, campaignStats, belongsInCrm, nyDay, type CrmProspect, type CrmRow, type CrmFields } from './crm-plan'
 
 // Pushes engine facts into the Notion CRM ("Contacts & Deals") and the "Campaigns" table. Rules live in
 // lib/crm-plan.ts. Writes go through the Wex OS Notion integration (NOTION_OS_API_KEY), so they show as the bot
@@ -28,6 +28,10 @@ async function notion<T>(path: string, method: string, body?: unknown): Promise<
     })
     if (res.status === 429 && attempt < 3) {
       await sleep(Number(res.headers.get('retry-after') ?? 1) * 1000)
+      continue
+    }
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 1) {
+      await sleep(1000)
       continue
     }
     const data = await res.json().catch(() => ({}))
@@ -65,7 +69,8 @@ const text = (p: any): string | null => { // eslint-disable-line @typescript-esl
 function toRow(pg: Page): CrmRow {
   const pr = pg.properties
   return {
-    id: pg.id, name: text(pr.Name), email: text(pr.Email), stage: text(pr.Stage), project: text(pr.Project),
+    id: pg.id, name: text(pr.Name), email: text(pr.Email)?.trim() ?? null, key: text(pr.Key)?.trim().toLowerCase() ?? null,
+    stage: text(pr.Stage), project: text(pr.Project),
     lastTouch: text(pr['Last touch']), nextAction: text(pr['Next action']), nextDate: text(pr['Next date']),
   }
 }
@@ -105,37 +110,56 @@ async function loadProspects(sb: SupabaseClient): Promise<CrmProspect[]> {
   return out
 }
 
-export type CrmSyncResult = { created: string[]; updated: string[]; unchanged: number; skipped: string[]; campaigns: string[]; summary: string }
+export type CrmSyncResult = { created: string[]; updated: string[]; unchanged: number; skipped: string[]; failed: string[]; campaigns: string[]; summary: string }
 
 export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = new Date()): Promise<CrmSyncResult> {
   const crmDs = env('NOTION_CRM_DATA_SOURCE_ID')
   const campDs = env('NOTION_CAMPAIGNS_DATA_SOURCE_ID')
-  const today = now.toISOString().slice(0, 10)
+  const today = nyDay(now)
 
   const [prospects, pages] = await Promise.all([loadProspects(sb), queryAll(crmDs)])
   const rows = pages.map(toRow)
-  const byEmail = new Map<string, CrmRow[]>()
-  for (const r of rows) if (r.email) byEmail.set(r.email.toLowerCase(), [...(byEmail.get(r.email.toLowerCase()) ?? []), r])
+  // A Notion row matches by its Email or its Key (Key = lowercased email, or "email|name" for shared inboxes).
+  const byAddr = new Map<string, CrmRow[]>()
+  const index = (addr: string | null | undefined, r: CrmRow) => {
+    if (!addr) return
+    const k = addr.toLowerCase().split('|')[0].trim()
+    const list = byAddr.get(k) ?? []
+    if (!list.includes(r)) byAddr.set(k, [...list, r])
+  }
+  for (const r of rows) { index(r.email, r); index(r.key, r) }
 
-  const res: CrmSyncResult = { created: [], updated: [], unchanged: 0, skipped: [], campaigns: [], summary: '' }
+  const res: CrmSyncResult = { created: [], updated: [], unchanged: 0, skipped: [], failed: [], campaigns: [], summary: '' }
   const seen = new Set<string>()
-  for (const p of prospects) {
-    const email = p.email.toLowerCase()
+  // Only CRM-worthy prospects, so an automated non-reply row with the same address can't shadow a real one.
+  for (const p of prospects.filter(belongsInCrm)) {
+    const email = p.email.trim().toLowerCase()
     if (seen.has(email)) continue // one row per address
     seen.add(email)
-    const matches = byEmail.get(email) ?? []
+    const matches = byAddr.get(email) ?? []
     if (matches.length > 1) { res.skipped.push(`${p.business_name} (${matches.length} Notion rows share ${email})`); continue }
     const action = planRow(p, matches[0] ?? null)
     if (!action) { if (matches[0]) res.unchanged++; continue }
-    if (action.kind === 'create') {
-      if (apply) { await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: crmDs }, properties: toProps(action.fields) }); await sleep(WRITE_GAP_MS) }
-      res.created.push(p.business_name)
-      rows.push({ id: 'new', name: action.fields.name ?? null, email, stage: action.fields.stage ?? null, project: action.fields.project ?? null, lastTouch: null, nextAction: null, nextDate: null })
-    } else {
-      if (apply) { await notion(`/pages/${action.rowId}`, 'PATCH', { properties: toProps(action.fields) }); await sleep(WRITE_GAP_MS) }
-      res.updated.push(`${p.business_name}: ${Object.keys(action.fields).join(', ')}`)
-      const r = rows.find((x) => x.id === action.rowId)
-      if (r && action.fields.stage) r.stage = action.fields.stage
+    // One bad row must not stop the rest: collect failures and throw once at the end.
+    try {
+      if (action.kind === 'create') {
+        if (apply) { await notion('/pages', 'POST', { parent: { type: 'data_source_id', data_source_id: crmDs }, properties: toProps(action.fields) }); await sleep(WRITE_GAP_MS) }
+        res.created.push(p.business_name)
+        const r: CrmRow = { id: `new:${email}`, name: action.fields.name ?? null, email, stage: action.fields.stage ?? null, project: action.fields.project ?? null, lastTouch: action.fields.lastTouch ?? null, nextAction: null, nextDate: null }
+        rows.push(r)
+        index(email, r)
+      } else {
+        if (apply) { await notion(`/pages/${action.rowId}`, 'PATCH', { properties: toProps(action.fields) }); await sleep(WRITE_GAP_MS) }
+        res.updated.push(`${p.business_name}: ${Object.keys(action.fields).join(', ')}`)
+        const r = rows.find((x) => x.id === action.rowId)
+        if (r) {
+          if (action.fields.stage) r.stage = action.fields.stage
+          if (action.fields.project) r.project = action.fields.project
+          if (action.fields.lastTouch) r.lastTouch = action.fields.lastTouch
+        }
+      }
+    } catch (err) {
+      res.failed.push(`${p.business_name}: ${err instanceof Error ? err.message : 'Unknown'}`)
     }
   }
 
@@ -166,10 +190,12 @@ export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = ne
   }
 
   res.summary = [
-    `Notion CRM: ${res.created.length} added, ${res.updated.length} updated, ${res.unchanged} unchanged${res.skipped.length ? `, ${res.skipped.length} skipped` : ''}${apply ? '' : ' (dry run)'}`,
+    `Notion CRM: ${res.created.length} added, ${res.updated.length} updated, ${res.unchanged} unchanged${res.skipped.length ? `, ${res.skipped.length} skipped` : ''}${res.failed.length ? `, ${res.failed.length} FAILED` : ''}${apply ? '' : ' (dry run)'}`,
     ...res.created.map((c) => `  added: ${c}`),
     ...res.skipped.map((c) => `  skipped: ${c}`),
+    ...res.failed.map((c) => `  failed: ${c}`),
     `Campaigns: ${res.campaigns.join(' | ')}`,
   ].join('\n')
+  if (res.failed.length) throw new Error(`${res.failed.length} CRM row(s) failed. ${res.summary}`)
   return res
 }

@@ -33,6 +33,7 @@ export type CrmRow = {
   id: string
   name: string | null
   email: string | null
+  key?: string | null
   stage: string | null
   project: string | null
   lastTouch: string | null
@@ -59,8 +60,10 @@ export type CrmFields = {
 export type CrmAction = { kind: 'create'; fields: CrmFields } | { kind: 'update'; rowId: string; fields: CrmFields } | null
 
 const ENGINE_STAGES = new Set(['', 'New', 'Contacted'])
-const day = (s: string | null | undefined) => (s ? s.slice(0, 10) : null)
-const addDays = (iso: string, n: number) => new Date(new Date(iso).getTime() + n * DAY).toISOString().slice(0, 10)
+// Dates are Max's calendar day (New York), so a send at 8pm ET is not filed under tomorrow.
+export const nyDay = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
+const day = (s: string | null | undefined) => (!s ? null : s.length === 10 ? s : nyDay(new Date(s)))
+const addDays = (iso: string, n: number) => nyDay(new Date(new Date(iso).getTime() + n * DAY))
 
 export const isHandSent = (p: CrmProspect) => (p.notes ?? '').startsWith(MANUAL_TAG)
 export const campaignOf = (p: CrmProspect) => p.campaign || AUTOMATED

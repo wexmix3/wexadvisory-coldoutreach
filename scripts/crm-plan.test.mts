@@ -92,4 +92,9 @@ t('industry breakdown refuses to rank below 5 replies', () => {
   assert.match(industryBreakdown(ps), /^No industry has 5\+ replies yet/)
 })
 
+t('dates are New York days: a 9pm ET send is not filed under tomorrow', () => {
+  const a = planRow({ ...base, followup2_sent_at: '2026-12-03T02:00:00Z' }, null)
+  assert.equal(a?.kind === 'create' && a.fields.lastTouch, '2026-12-02')
+})
+
 console.log(`${n} passed`)
