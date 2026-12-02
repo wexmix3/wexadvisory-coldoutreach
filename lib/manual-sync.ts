@@ -63,7 +63,9 @@ async function syncOne(sb: SupabaseClient, token: string, p: Prospect, apply: bo
 
     const t = await gmail<{ messages?: GmailMsg[] }>(`/threads/${thread}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`, token)
     const msgs = (t.messages ?? [])
-      .filter((m) => !(m.labelIds ?? []).includes('DRAFT'))
+      // Drafts and Gmail scheduled sends are not mail yet: a scheduled send has no SENT label and a future
+      // internalDate (its send time). Counting it logged follow-ups that had not gone out (seen 2026-12-02).
+      .filter((m) => !(m.labelIds ?? []).some((l) => l === 'DRAFT' || l === 'SCHEDULED') && Number(m.internalDate) <= now.getTime())
       .map((m) => ({ id: m.id, at: new Date(Number(m.internalDate)).toISOString(), from: header(m, 'From'), subject: header(m, 'Subject'), sent: (m.labelIds ?? []).includes('SENT') }))
       .sort((a, b) => a.at.localeCompare(b.at))
     const mine = msgs.filter((m) => m.sent || MAX_FROM.test(m.from))
