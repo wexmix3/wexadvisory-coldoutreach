@@ -19,8 +19,9 @@ export function capFor(stage: number, dayInStage: number): number {
 
 // A reply that reads like a spam complaint pauses everything. "report" alone is not enough: the Money Report
 // pitch makes "send me the report" a normal reply.
+// Matched against the reply's own text only (Gmail snippet), never the quoted subject.
 export const COMPLAINT =
-  /\b(spam|spamming|spammer|scam|harass\w*|unsolicited|report(ed|ing)? (you|this|your)|how did you get (my|this|our) (email|address|info)|stop (emailing|contacting|spamming) (me|us))\b/i
+  /\b(spam|spamming|spammer|scam|harass\w*|unsolicited|report(ed|ing)? you|reported (this|it) (as|to)|how did you get (my|this|our) (email|address|info)|stop (emailing|contacting|spamming) (me|us))\b/i
 
 export type Health = { bouncesToday: number; bouncesLast30: number; complaints: string[] }
 

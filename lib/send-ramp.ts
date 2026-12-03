@@ -119,7 +119,7 @@ async function scanMailbox(sb: SupabaseClient, token: string, sends: SendRow[], 
       if (Number(m.internalDate) <= since) continue
       const addr = header(m, 'From').toLowerCase().match(ADDR)?.[0]
       if (!addr || !chunk.includes(addr)) continue
-      if (COMPLAINT.test(`${header(m, 'Subject')} ${m.snippet ?? ''}`)) complaints.push(`${addr} ("${(m.snippet ?? '').slice(0, 80)}")`)
+      if (COMPLAINT.test(m.snippet ?? '')) complaints.push(`${addr} ("${(m.snippet ?? '').slice(0, 80)}")`)
     }
   }
   return { complaints }

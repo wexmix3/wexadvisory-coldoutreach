@@ -144,7 +144,8 @@ async function sendViaGmail() {
   try {
     return await sendViaGmailLocked(sb)
   } finally {
-    await releaseLock(sb)
+    // Never let a failed unlock hide the run's real result; the lock goes stale after 5 minutes anyway.
+    try { await releaseLock(sb) } catch (err) { console.error('[send-scheduled] unlock failed', err) }
   }
 }
 
@@ -197,16 +198,37 @@ async function sendViaGmailLocked(sb: ReturnType<typeof getSupabaseAdmin>) {
       if (error) results.errors.push(`${prospect.email}: could not reset status: ${error.message}`)
     }
 
+    let inReplyTo: string | null = null
+    if (first) {
+      try {
+        inReplyTo = await messageIdHeader(token, first.resend_id.slice(GAPI_PREFIX.length))
+      } catch (err) {
+        await unclaim(prev) // nothing was sent, so reverting is safe
+        results.skipped++
+        results.errors.push(`${prospect.email}: could not read the first email (${err instanceof Error ? err.message.slice(0, 120) : 'Unknown'}), follow-up not sent`)
+        continue
+      }
+      if (!inReplyTo) { await unclaim(prev); results.skipped++; results.errors.push(`${prospect.email}: first email's Message-ID not found, follow-up not sent`); continue }
+    }
+
     let sent: { id: string; threadId: string }
     try {
-      const inReplyTo = first ? await messageIdHeader(token, first.resend_id.slice(GAPI_PREFIX.length)) : null
-      if (first && !inReplyTo) { await unclaim(prev); results.skipped++; results.errors.push(`${prospect.email}: first email's Message-ID not found, follow-up not sent`); continue }
       sent = await sendPlain(token, { to: prospect.email, subject, body, threadId: first?.gmail_thread_id ?? null, inReplyTo })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unknown'
-      if (err instanceof GmailSendError && err.limitHit) { await unclaim(prev); limitPause = `Gmail refused a send (${err.status}): ${msg.slice(0, 160)}`; break }
-      // A 4xx other than a limit means this address or message can never go out: retire the prospect, don't retry daily.
-      const permanent = (err instanceof GmailSendError && err.status >= 400 && err.status < 500) || /not a single plain email address/.test(msg)
+      if (!(err instanceof GmailSendError) && !/not a single plain email address|header injection/.test(msg)) {
+        // Timeout or network error: Gmail may have accepted the email. Keep the claim (never risk a duplicate) and pause.
+        limitPause = `send to ${prospect.email} ended without a clear answer from Gmail (${msg.slice(0, 120)}); check Sent before resuming`
+        break
+      }
+      if (err instanceof GmailSendError && (err.limitHit || err.status === 401 || err.status === 403)) {
+        // Throttled, signed out or not allowed: an account problem, not this prospect's. Revert and pause.
+        await unclaim(prev)
+        limitPause = `Gmail refused a send (${err.status}): ${msg.slice(0, 160)}`
+        break
+      }
+      // Gmail rejected this message outright (400/404/422) or the address is invalid: retire, don't retry daily.
+      const permanent = !(err instanceof GmailSendError) || [400, 404, 422].includes(err.status)
       await unclaim(permanent ? 'exhausted' : prev)
       results.failed++
       results.errors.push(`${prospect.email}: ${permanent ? 'retired, ' : ''}${msg}`)

@@ -50,7 +50,7 @@ export function buildRaw(o: { to: string; subject: string; body: string; inReply
 }
 
 async function api<T>(token: string, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, cache: 'no-store' })
+  const res = await fetch(`${API}${path}`, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(15_000) })
   const text = await res.text()
   if (!res.ok) {
     // 429 or a 403 about limits/quota means Gmail is throttling the account: the ramp must pause, not retry.

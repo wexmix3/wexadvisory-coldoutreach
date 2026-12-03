@@ -33,7 +33,7 @@ t('step up only after 5 clean sending days; never past stage 4', () => {
 t('complaint detector: catches complaints, ignores normal replies about the report', () => {
   for (const s of ['this is spam', 'How did you get my email?', 'stop emailing me', 'I reported you', 'unsolicited garbage'])
     assert.ok(COMPLAINT.test(s), s)
-  for (const s of ['yes send me the report', 'No thanks', 'Sure, call me Tuesday', 'we already have a bookkeeper'])
+  for (const s of ['yes send me the report', 'send the report this week', 'can you report your findings?', 'No thanks', 'Sure, call me Tuesday', 'we already have a bookkeeper'])
     assert.ok(!COMPLAINT.test(s), s)
 })
 
