@@ -9,6 +9,7 @@ export const STAGES = [
   { lo: 12, hi: 15 },
 ] as const
 export const DAYS_PER_STAGE = 5 // sending days (weekdays) per stage before it can step up
+export const MIN_SENDS_FOR_A_DAY = 3 // a day with 1-2 sends proves little, so it doesn't count toward stepping up
 
 /** Daily cap: the low end for the first 2 sending days of a stage, the high end after that. */
 export function capFor(stage: number, dayInStage: number): number {

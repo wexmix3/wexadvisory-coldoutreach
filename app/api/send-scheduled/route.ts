@@ -5,7 +5,7 @@ import { Prospect } from '@/lib/types'
 import { blockReason, loadSuppressedDomains } from '@/lib/suppression'
 import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
 import { sendPlain, messageIdHeader, GmailSendError } from '@/lib/gmail-send'
-import { evaluateRamp, pauseRamp, GAPI_PREFIX } from '@/lib/send-ramp'
+import { evaluateRamp, pauseRamp, takeLock, releaseLock, GAPI_PREFIX } from '@/lib/send-ramp'
 import { contentProblems } from '@/lib/send-ramp-rules'
 
 export const dynamic = 'force-dynamic'
@@ -136,8 +136,20 @@ const STATUS_MAP: Record<string, { status: string; field: string }> = {
 // Gmail mode: real plain text from max@wexadvisory.com, capped by the ramp (lib/send-ramp.ts), every email
 // content-checked before it goes out, follow-ups replying inside the first email's thread. A Gmail limit or
 // throttle pauses the ramp and stops the run.
+const RUN_BUDGET_MS = 40_000 // stop starting new sends well inside maxDuration (60 s)
+
 async function sendViaGmail() {
   const sb = getSupabaseAdmin()
+  if (!(await takeLock(sb))) return { mode: 'gmail', sent: 0, locked: true, message: 'another send run is in progress' }
+  try {
+    return await sendViaGmailLocked(sb)
+  } finally {
+    await releaseLock(sb)
+  }
+}
+
+async function sendViaGmailLocked(sb: ReturnType<typeof getSupabaseAdmin>) {
+  const t0 = Date.now()
   const token = await getGmailAccessToken()
   const ramp = await evaluateRamp(sb, token)
   const results = { mode: 'gmail', sent: 0, failed: 0, skipped: 0, heldNoContactName: 0, errors: [] as string[], ramp: ramp.line }
@@ -148,52 +160,72 @@ async function sendViaGmail() {
   if (fErr) throw new Error(`initial Gmail sends read failed: ${fErr.message}`)
   const firstBy = new Map((firsts ?? []).map((r: { prospect_id: string; resend_id: string; gmail_thread_id: string | null; subject: string }) => [r.prospect_id, r]))
 
-  const { queue, heldNoContactName } = await buildQueue({ onlyFollowupIds: new Set(firstBy.keys()), totalCap: ramp.remaining })
+  const { queue: rawQueue, heldNoContactName } = await buildQueue({ onlyFollowupIds: new Set(firstBy.keys()), totalCap: ramp.remaining })
+  // Never a second first email to someone who already got one through Gmail.
+  const queue = rawQueue.filter((q) => q.send_type !== 'initial' || !firstBy.has(q.prospect.id))
   results.heldNoContactName = heldNoContactName
   const { data: templates, error: tErr } = await sb.from('templates').select('*').eq('active', true).eq('is_plain_text', true)
   if (tErr) throw new Error(`templates read failed: ${tErr.message}`)
   const byType: Record<string, NonNullable<typeof templates>> = {}
   for (const t of templates ?? []) (byType[t.type] ??= []).push(t)
 
+  let limitPause: string | null = null
   for (const { prospect, send_type } of queue) {
+    if (Date.now() - t0 > RUN_BUDGET_MS) { results.errors.push(`stopped early: ${Math.round((Date.now() - t0) / 1000)} s used, the rest wait for the next run`); break }
     const variants = byType[send_type] ?? []
     if (!variants.length) { results.skipped++; results.errors.push(`${prospect.email}: no active plain-text ${send_type} template`); continue }
     const template = variants[Math.floor(Math.random() * variants.length)]
     const body = renderTemplate(template.body_html, prospect, '')
     let subject = renderTemplate(template.subject, prospect, '')
-    let threadId: string | null = null
-    let inReplyTo: string | null = null
+    const first = send_type === 'initial' ? null : firstBy.get(prospect.id)
     if (send_type !== 'initial') {
-      const first = firstBy.get(prospect.id)
       if (!first?.gmail_thread_id) { results.skipped++; results.errors.push(`${prospect.email}: no Gmail thread to follow up in`); continue }
-      threadId = first.gmail_thread_id
       subject = /^re:/i.test(first.subject) ? first.subject : `Re: ${first.subject}`
-      inReplyTo = await messageIdHeader(token, first.resend_id.slice(GAPI_PREFIX.length))
     }
     const problems = contentProblems(subject, body)
     if (problems.length) { results.skipped++; results.errors.push(`${prospect.email}: not sent, content check failed (${problems.join(', ')}) in ${send_type} v${template.variant}`); continue }
 
-    try {
-      const sent = await sendPlain(token, { to: prospect.email, subject, body, threadId, inReplyTo })
-      const { status, field } = STATUS_MAP[send_type]
-      const [l, u] = await Promise.all([
-        sb.from('email_log').insert({ prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: body, resend_id: `${GAPI_PREFIX}${sent.id}`, gmail_thread_id: sent.threadId, status: 'sent' }),
-        sb.from('prospects').update({ status, [field]: new Date().toISOString() }).eq('id', prospect.id),
-      ])
-      if (l.error || u.error) results.errors.push(`${prospect.email}: sent, but recording it failed: ${l.error?.message ?? u.error?.message}`)
-      results.sent++
-    } catch (err) {
-      if (err instanceof GmailSendError && err.limitHit) {
-        await pauseRamp(sb, `Gmail refused a send (${err.status}): ${err.message.slice(0, 160)}`)
-        results.errors.push(`PAUSED: ${err.message}`)
-        break
-      }
-      results.failed++
-      results.errors.push(`${prospect.email}: ${err instanceof Error ? err.message : 'Unknown'}`)
-      await sb.from('email_log').insert({ prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: '', status: 'failed' })
+    // Claim first: move the prospect to its sent status only if it is still where the queue found it. A second run,
+    // or a crash after the send, can then never send this email again (worst case: one email marked sent but missed).
+    const { status, field } = STATUS_MAP[send_type]
+    const prev = prospect.status
+    const { data: claimed, error: cErr } = await sb.from('prospects').update({ status, [field]: new Date().toISOString() }).eq('id', prospect.id).eq('status', prev).select('id')
+    if (cErr) throw new Error(`claim failed for ${prospect.email}: ${cErr.message}`)
+    if (!claimed?.length) { results.skipped++; continue }
+    const unclaim = async (to: string) => {
+      const { error } = await sb.from('prospects').update({ status: to, [field]: null }).eq('id', prospect.id).eq('status', status)
+      if (error) results.errors.push(`${prospect.email}: could not reset status: ${error.message}`)
     }
-    // Human pace between sends.
-    await new Promise(r => setTimeout(r, 1500 + Math.floor(Math.random() * 1500)))
+
+    let sent: { id: string; threadId: string }
+    try {
+      const inReplyTo = first ? await messageIdHeader(token, first.resend_id.slice(GAPI_PREFIX.length)) : null
+      if (first && !inReplyTo) { await unclaim(prev); results.skipped++; results.errors.push(`${prospect.email}: first email's Message-ID not found, follow-up not sent`); continue }
+      sent = await sendPlain(token, { to: prospect.email, subject, body, threadId: first?.gmail_thread_id ?? null, inReplyTo })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown'
+      if (err instanceof GmailSendError && err.limitHit) { await unclaim(prev); limitPause = `Gmail refused a send (${err.status}): ${msg.slice(0, 160)}`; break }
+      // A 4xx other than a limit means this address or message can never go out: retire the prospect, don't retry daily.
+      const permanent = (err instanceof GmailSendError && err.status >= 400 && err.status < 500) || /not a single plain email address/.test(msg)
+      await unclaim(permanent ? 'exhausted' : prev)
+      results.failed++
+      results.errors.push(`${prospect.email}: ${permanent ? 'retired, ' : ''}${msg}`)
+      await sb.from('email_log').insert({ prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: '', status: 'failed' })
+      continue
+    }
+
+    // Record the send (retry once). If it can't be recorded, today's count would be wrong: pause rather than guess.
+    const row = { prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: body, resend_id: `${GAPI_PREFIX}${sent.id}`, gmail_thread_id: sent.threadId, status: 'sent' }
+    let { error: lErr } = await sb.from('email_log').insert(row)
+    if (lErr) ({ error: lErr } = await sb.from('email_log').insert(row))
+    results.sent++
+    if (lErr) { limitPause = `a send to ${prospect.email} went out but could not be logged (${lErr.message})`; break }
+
+    await new Promise(r => setTimeout(r, 1000 + Math.floor(Math.random() * 1000))) // human pace
+  }
+  if (limitPause) {
+    results.errors.push(`PAUSED: ${limitPause}`)
+    try { await pauseRamp(sb, limitPause) } catch { await pauseRamp(sb, limitPause) } // second try; a throw here fails the run loudly
   }
   return results
 }

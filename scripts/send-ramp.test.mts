@@ -57,6 +57,18 @@ t('raw email is text/plain only, threaded when asked, and refuses header injecti
   assert.ok(!/text\/html|List-Unsubscribe|<img/i.test(raw))
   assert.match(dec(buildRaw({ to: 'a@b.com', subject: 'Café idea', body: 'x' })), /Subject: =\?UTF-8\?B\?/)
   assert.throws(() => buildRaw({ to: 'a@b.com\r\nBcc: z@z.com', subject: 's', body: 'x' }))
+  assert.throws(() => buildRaw({ to: 'a@x.com, b@y.com', subject: 's', body: 'x' }))
+  assert.throws(() => buildRaw({ to: 'Greg <a@x.com>', subject: 's', body: 'x' }))
+  assert.throws(() => buildRaw({ to: 'a@x.com', subject: 's\r\nBcc: z@z.com', body: 'x' }))
+})
+
+t('long non-ASCII subject is split into encoded words under 75 characters', () => {
+  const dec = (r: string) => Buffer.from(r.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+  const raw = dec(buildRaw({ to: 'a@b.com', subject: 'Café é '.repeat(15), body: 'x' }))
+  const subj = raw.split('\r\n\r\n')[0].split('Subject: ')[1].split(/\r\n(?! )/)[0]
+  const words = subj.split('\r\n ')
+  assert.ok(words.length > 1)
+  for (const w of words) assert.ok(w.length <= 75, `${w.length}`)
 })
 
 console.log(`${n} passed`)

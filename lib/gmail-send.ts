@@ -15,12 +15,27 @@ export class GmailSendError extends Error {
   }
 }
 
-// RFC 2047 for non-ASCII subjects/names; plain ASCII passes through.
-const encodeHeader = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`)
+// RFC 2047 for non-ASCII subjects: split into encoded words of at most 39 UTF-8 bytes (each word stays under the
+// 75-character limit), folded onto continuation lines. Plain ASCII passes through.
+function encodeHeader(s: string): string {
+  if (/^[\x20-\x7e]*$/.test(s)) return s
+  const words: string[] = []
+  let cur = ''
+  for (const ch of s) {
+    if (Buffer.byteLength(cur + ch, 'utf8') > 39) { words.push(cur); cur = '' }
+    cur += ch
+  }
+  if (cur) words.push(cur)
+  return words.map((w) => `=?UTF-8?B?${Buffer.from(w, 'utf8').toString('base64')}?=`).join('\r\n ')
+}
+
+// One plain address only: a stored "a@x.com, b@y.com" must never fan out to several people.
+export const SINGLE_ADDRESS = /^[^\s,;<>"()]+@[^\s,;<>"()]+\.[^\s,;<>"()]+$/
 const b64url = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
 export function buildRaw(o: { to: string; subject: string; body: string; inReplyTo?: string | null }): string {
-  if (/[\r\n]/.test(o.to) || /[\r\n]/.test(o.subject)) throw new Error('header injection: newline in to/subject')
+  if (/[\r\n]/.test(o.subject)) throw new Error('header injection: newline in subject')
+  if (!SINGLE_ADDRESS.test(o.to)) throw new Error(`not a single plain email address: ${JSON.stringify(o.to).slice(0, 80)}`)
   const headers = [
     `From: ${GMAIL_FROM}`,
     `To: ${o.to}`,
