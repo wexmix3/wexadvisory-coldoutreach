@@ -5,6 +5,8 @@ import { REAPPROACH_TAG } from '@/lib/reapproach'
 import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
 import { syncManualPitches, manualSummaryLines, MANUAL_LOG_PREFIX } from '@/lib/manual-sync'
 import { syncNotionCrm } from '@/lib/notion-crm-sync'
+import { loadRamp } from '@/lib/send-ramp'
+import { STAGES } from '@/lib/send-ramp-rules'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -62,7 +64,7 @@ async function sendNotificationEmail(
   date: string,
   supply: Supply,
   manual: { text: string; failed: boolean; newReply: boolean },
-  crm: { text: string; failed: boolean }
+  crm: { text: string; failed: boolean; rampPaused?: boolean }
 ): Promise<void> {
   const apiKey = process.env.RESEND_CONFIRMATION_API_KEY
   if (!apiKey) throw new Error('RESEND_CONFIRMATION_API_KEY not configured')
@@ -70,6 +72,7 @@ async function sendNotificationEmail(
   const noActivity = total_sent === 0 && total_failed === 0
   const flag = (manual.failed ? '⚠️ Pitch sync failed · ' : manual.newReply ? 'New reply to a hand-sent pitch · ' : '')
     + (crm.failed ? '⚠️ Notion sync failed · ' : '')
+    + (crm.rampPaused ? '⚠️ Gmail sending paused · ' : '')
   const syncText = `${manual.text}\n\n${crm.text}`
   const subject = noActivity
     ? `Outreach: ${flag}⚠️ No sends today · ${date}`
@@ -200,7 +203,20 @@ export async function GET(req: NextRequest) {
     }
     // Notion CRM (lib/notion-crm-sync.ts): runs after the pitch sync so today's sends and replies are in it.
     // Same rule: a failure goes into the subject and the route returns 500. Capped at 20 s.
-    const crm = { text: '', failed: false }
+    // Gmail sending ramp (lib/send-ramp.ts): state line in the body; a pause goes into the subject.
+    let rampPaused = false
+    if (process.env.SEND_VIA === 'gmail') {
+      try {
+        const r = await loadRamp(sb)
+        const s = STAGES[r.stage - 1]
+        rampPaused = !!r.paused_at
+        manual.text = `${r.paused_at ? `GMAIL SENDING PAUSED since ${r.paused_at.slice(0, 10)}: ${r.pause_reason}` : `Gmail sending: stage ${r.stage} of 4 (${s.lo}-${s.hi}/day), stage started ${r.stage_started_on}`}\n\n${manual.text}`
+      } catch (err) {
+        rampPaused = true
+        manual.text = `Gmail ramp state could not be read: ${err instanceof Error ? err.message : 'Unknown'}\n\n${manual.text}`
+      }
+    }
+    const crm = { text: '', failed: false, rampPaused }
     try {
       const r = await Promise.race([
         syncNotionCrm(sb, true),
