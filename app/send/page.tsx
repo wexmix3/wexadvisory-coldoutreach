@@ -4,6 +4,7 @@ import { QueueItem } from '@/app/api/queue/route'
 import { Template } from '@/lib/types'
 import { getIndustryHook } from '@/lib/industry-hooks'
 import { shortBusinessName } from '@/lib/business-name'
+import { templateFits } from '@/lib/campaign-routing'
 
 const TYPE_LABEL: Record<string, string> = {
   initial: 'Initial',
@@ -73,7 +74,8 @@ export default function SendPage() {
       // Pick one variant per item now, so it stays stable through preview + send.
       const picks: Record<number, Template> = {}
       items.forEach((item, i) => {
-        const variants = pool[item.send_type] ?? []
+        // Same rule the server enforces (lib/campaign-routing.ts): active templates of this prospect's campaign only.
+        const variants = (pool[item.send_type] ?? []).filter((t) => t.active !== false && templateFits(t, item.prospect))
         if (variants.length > 0) {
           picks[i] = variants[Math.floor(Math.random() * variants.length)]
         }

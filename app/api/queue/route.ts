@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { Prospect } from '@/lib/types'
+import { initialReady } from '@/lib/campaign-routing'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,7 +31,8 @@ export async function GET() {
     .order('fit_score', { ascending: false, nullsFirst: false })
     .limit(500)
 
-  for (const p of initial ?? []) {
+  // Campaign prospects wait for a fresh finding (lib/campaign-routing.ts), same as send-scheduled.
+  for (const p of (initial ?? []).filter((p) => initialReady(p))) {
     queue.push({ prospect: p, send_type: 'initial' })
   }
 

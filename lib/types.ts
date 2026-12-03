@@ -33,6 +33,11 @@ export interface Prospect {
   pain_signal: string | null
   enrichment_status: string | null
   enriched_at: string | null
+  // Campaign + per-business finding (migrations 027, 031). NULL campaign = the generic automated sequence.
+  campaign?: string | null
+  finding?: string | null
+  finding_kind?: string | null
+  finding_checked_at?: string | null
 }
 
 export interface EmailLog {
@@ -59,5 +64,7 @@ export interface Template {
   // Plain-text templates are stored in body_html and sent as textContent (no links, no pixel).
   is_plain_text: boolean
   active: boolean
+  // NULL = generic sequence; otherwise only sent to prospects in this campaign (migration 031).
+  campaign?: string | null
   updated_at: string
 }

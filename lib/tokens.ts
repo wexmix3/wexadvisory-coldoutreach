@@ -1,6 +1,7 @@
 import { Prospect } from './types'
 import { getIndustryHook } from './industry-hooks'
 import { shortBusinessName } from './business-name'
+import { storeDomain } from './catalog-finding'
 
 const CALENDLY_URL = process.env.CALENDLY_URL ?? 'https://calendly.com/maxwexley-wexadvisory/30min'
 
@@ -20,7 +21,13 @@ export function renderTemplate(
   const painSignal = rawPain
     ? (/^[A-Z]{2}/.test(rawPain) ? rawPain : rawPain[0].toLowerCase() + rawPain.slice(1))
     : 'scheduling, intake and follow-ups that still run by hand'
+  // {{finding}} is left in place when there is none, so contentProblems() blocks the email instead of it going out
+  // with a hole in the middle.
+  const finding = prospect.finding?.trim()
+  const domain = storeDomain(prospect.website)
   return template
+    .replace(/\{\{finding\}\}/g, (m) => finding || m)
+    .replace(/\{\{store_domain\}\}/g, (m) => domain || m)
     .replace(/\{\{pain_signal\}\}/g, painSignal)
     .replace(/\{\{industry_lower\}\}/g, (prospect.industry ?? 'small businesses').toLowerCase())
     .replace(/\{\{business_name\}\}/g, shortBusinessName(prospect.business_name))
