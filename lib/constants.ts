@@ -64,3 +64,5 @@ export const US_CITIES = [
   'San Diego, CA', 'Boston, MA', 'Detroit, MI', 'Ann Arbor, MI', 'Grand Rapids, MI',
   'Salt Lake City, UT', 'Indianapolis, IN', 'Columbus, OH', 'Kansas City, MO', 'Pittsburgh, PA',
 ]
+
+export { SHOPIFY_CAMPAIGN } from './campaign-routing'

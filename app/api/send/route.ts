@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { renderTemplate } from '@/lib/tokens'
 import { QueueItem } from '@/app/api/queue/route'
-import { Template } from '@/lib/types'
+import { Prospect, Template } from '@/lib/types'
+import { initialReady, routedCampaign, templateFits } from '@/lib/campaign-routing'
+import { contentProblems } from '@/lib/send-ramp-rules'
 
 export const dynamic = 'force-dynamic'
 
@@ -67,22 +69,38 @@ export async function POST(req: NextRequest) {
     const results = { sent: 0, failed: 0, errors: [] as string[] }
 
     for (const item of batch) {
-      const { prospect, send_type, template_id } = item
-      const variants = (templatesByType[send_type] ?? []).filter(t => t.active !== false)
-      // Prefer the variant the client already previewed; fall back to a
-      // random pick from the pool if none was passed (or it's stale).
-      const template =
-        (template_id && templatesById[template_id]) ||
-        variants[Math.floor(Math.random() * variants.length)]
+      const { send_type, template_id } = item
+      // The browser's copy of the prospect may be stale or edited: campaign, finding and status come from the DB.
+      const { data: fresh, error: pErr } = await sb.from('prospects').select('*').eq('id', item.prospect.id).single()
+      if (pErr || !fresh) { results.failed++; results.errors.push(`${item.prospect.email}: prospect not found`); continue }
+      const prospect = fresh as Prospect
+      if (send_type === 'initial' && !initialReady(prospect)) {
+        results.failed++
+        results.errors.push(`${prospect.email}: not sent, no fresh finding yet for campaign ${prospect.campaign}`)
+        continue
+      }
+      const fits = (t: Template | undefined) => Boolean(t && t.type === send_type && t.active !== false && templateFits(t, prospect))
+      const variants = (templatesByType[send_type] ?? []).filter(fits)
+      // Prefer the variant the client already previewed, but only if it is active and belongs to this prospect's
+      // campaign; otherwise a random pick from the right pool.
+      const picked = template_id ? templatesById[template_id] : undefined
+      const template = (fits(picked) ? picked : undefined) ?? variants[Math.floor(Math.random() * variants.length)]
       if (!template) {
         results.failed++
-        results.errors.push(`No template for ${send_type}`)
+        results.errors.push(`No template for ${send_type}${routedCampaign(prospect) ? ` in campaign ${prospect.campaign}` : ''}`)
         continue
       }
 
       const unsubUrl = `${appUrl}/api/unsubscribe?id=${prospect.id}`
       const subject = renderTemplate(template.subject, prospect, unsubUrl)
       const html = renderTemplate(template.body_html, prospect, unsubUrl)
+      // Same blocking check as send-scheduled for plain text; for HTML templates only the unfilled-token check applies.
+      const problems = template.is_plain_text ? contentProblems(subject, html) : (/\{\{|\}\}/.test(subject + html) ? ['an unfilled {{token}}'] : [])
+      if (problems.length) {
+        results.failed++
+        results.errors.push(`${prospect.email}: not sent, content check failed (${problems.join(', ')})`)
+        continue
+      }
 
       try {
         const resendId = await sendEmail(prospect.email, subject, html, unsubUrl, Boolean(template.is_plain_text))

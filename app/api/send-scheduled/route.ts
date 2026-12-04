@@ -7,6 +7,7 @@ import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
 import { sendPlain, messageIdHeader, GmailSendError } from '@/lib/gmail-send'
 import { evaluateRamp, pauseRamp, takeLock, releaseLock, GAPI_PREFIX } from '@/lib/send-ramp'
 import { contentProblems } from '@/lib/send-ramp-rules'
+import { initialReady, orderInitial, templateFits, ROUTED_CAMPAIGNS } from '@/lib/campaign-routing'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -56,8 +57,13 @@ async function buildQueue(opts: QueueOpts = {}): Promise<{ queue: QueueItem[]; h
   const sendable = () => sb.from('prospects').select('*').eq('status', 'queued').not('fit_score', 'is', null).gte('fit_score', MIN_FIT_SCORE)
   // neq alone also drops NULLs: in SQL, NULL <> '' is not true.
   const named = () => sendable().neq('contact_name', '')
-  const { data: initial, error: iErr } = await (REQUIRE_CONTACT_NAME ? named() : sendable()).order('fit_score', { ascending: false, nullsFirst: false }).limit(500)
+  const { data: generalInitial, error: iErr } = await (REQUIRE_CONTACT_NAME ? named() : sendable()).order('fit_score', { ascending: false, nullsFirst: false }).limit(500)
   if (iErr) throw new Error(`Initial queue query failed: ${iErr.message}`)
+  // Routed-campaign prospects get their own query, so 500 higher-scored generic rows can never crowd them out.
+  const { data: campaignInitial, error: rErr } = await (REQUIRE_CONTACT_NAME ? named() : sendable()).in('campaign', [...ROUTED_CAMPAIGNS]).order('fit_score', { ascending: false, nullsFirst: false }).limit(200)
+  if (rErr) throw new Error(`Campaign queue query failed: ${rErr.message}`)
+  const seen = new Set((campaignInitial ?? []).map((p) => p.id))
+  const initial = [...(campaignInitial ?? []), ...(generalInitial ?? []).filter((p) => !seen.has(p.id))]
   const { count: nameless, error: cErr } = await sb.from('prospects').select('id', { count: 'exact', head: true }).eq('status', 'queued').not('fit_score', 'is', null).gte('fit_score', MIN_FIT_SCORE).or('contact_name.is.null,contact_name.eq.')
   if (cErr) throw new Error(`Held-prospect count failed: ${cErr.message}`)
   const heldNoContactName = REQUIRE_CONTACT_NAME ? (nameless ?? 0) : 0
@@ -89,7 +95,9 @@ async function buildQueue(opts: QueueOpts = {}): Promise<{ queue: QueueItem[]; h
     .filter(f => allowed(f.prospect))
     .slice(0, opts.totalCap ?? MAX_FOLLOWUP_PER_BATCH)
   const initialCap = opts.totalCap !== undefined ? Math.max(0, opts.totalCap - followupBatch.length) : MAX_INITIAL_PER_BATCH
-  const initialBatch: QueueItem[] = (initial ?? []).filter(allowed).slice(0, initialCap).map(p => ({ prospect: p, send_type: 'initial' as const }))
+  // Campaign prospects need a fresh finding to quote, and go first (lib/campaign-routing.ts).
+  const initialBatch: QueueItem[] = orderInitial((initial ?? []).filter((p) => initialReady(p)))
+    .filter(allowed).slice(0, initialCap).map(p => ({ prospect: p, send_type: 'initial' as const }))
 
   // Not an error, but it must not look like a broken cron: the hold is working as designed
   // and the supply of named prospects has run out.
@@ -173,8 +181,8 @@ async function sendViaGmailLocked(sb: ReturnType<typeof getSupabaseAdmin>) {
   let limitPause: string | null = null
   for (const { prospect, send_type } of queue) {
     if (Date.now() - t0 > RUN_BUDGET_MS) { results.errors.push(`stopped early: ${Math.round((Date.now() - t0) / 1000)} s used, the rest wait for the next run`); break }
-    const variants = byType[send_type] ?? []
-    if (!variants.length) { results.skipped++; results.errors.push(`${prospect.email}: no active plain-text ${send_type} template`); continue }
+    const variants = (byType[send_type] ?? []).filter((t) => templateFits(t, prospect))
+    if (!variants.length) { results.skipped++; results.errors.push(`${prospect.email}: no active plain-text ${send_type} template${prospect.campaign ? ` for campaign ${prospect.campaign}` : ''}`); continue }
     const template = variants[Math.floor(Math.random() * variants.length)]
     const body = renderTemplate(template.body_html, prospect, '')
     let subject = renderTemplate(template.subject, prospect, '')
@@ -288,7 +296,7 @@ export async function GET(req: NextRequest) {
   const failedThisRun: Prospect[] = []
 
   for (const { prospect, send_type } of queue) {
-    const variants = templatesByType[send_type] ?? []
+    const variants = (templatesByType[send_type] ?? []).filter((t) => templateFits(t, prospect))
     if (variants.length === 0) { results.failed++; continue }
     const template = variants[Math.floor(Math.random() * variants.length)]
 
