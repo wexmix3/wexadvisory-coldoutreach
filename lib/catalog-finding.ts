@@ -14,7 +14,8 @@ export type CatalogFinding = {
 // Not real stock: gift cards, wrap, free samples, swap inserts. Never counted.
 const NOT_STOCK = /\b(gift ?cards?|gift ?certificates?|gift ?wrap|gift ?bag|e-?gift|samples?|insert|shipping protection|route protection|donation)\b/i
 // Counted, but a weak example to quote back to a founder.
-const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery)\b/i
+// "free" / "gift with": giveaways ("White Logo Tee (Free Tee with 6th Order)", seen on a real store 2026-12-04).
+const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery|free|gift with|giveaway)\b/i
 
 // Thresholds: a finding has to be big enough that the founder would not shrug at it.
 const SOLD_OUT_MIN = 5
