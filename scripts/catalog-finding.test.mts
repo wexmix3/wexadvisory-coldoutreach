@@ -42,6 +42,18 @@ t('gift cards, free samples and tiny stores never count', () => {
   assert.equal(catalogFinding('x.com', Array.from({ length: 9 }, (_, i) => ({ title: `P${i}`, variants: [v(false)] }))), null)
 })
 
+t('a giveaway is never the quoted example', () => {
+  const v = (available: boolean) => ({ available, price: '30.00' })
+  const products = [
+    { title: 'White Logo Tee (Free Tee with 6th Order)', variants: [v(false)] },
+    ...Array.from({ length: 9 }, (_, i) => ({ title: `Mango Whey ${i}`, variants: [v(false)] })),
+    ...Array.from({ length: 30 }, (_, i) => ({ title: `Other ${i}`, variants: [v(true)] })),
+  ]
+  const f = catalogFinding('x.com', products)!
+  assert.equal(f.kind, 'sold_out')
+  assert.doesNotMatch(f.sentence, /Free Tee/)
+})
+
 t('all-caps titles are tidied, mixed case left alone', () => {
   assert.equal(tidyTitle('ESSENTIAL SKORT'), 'Essential Skort')
   assert.equal(tidyTitle('Ursa Claw in Lilac Sparkle'), 'Ursa Claw in Lilac Sparkle')
