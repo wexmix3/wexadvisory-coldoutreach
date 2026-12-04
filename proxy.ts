@@ -23,7 +23,8 @@ function basicPassword(header: string): string | null {
   }
 }
 
-export function middleware(req: NextRequest) {
+// Next 16 renamed middleware.ts -> proxy.ts (export `proxy`, Node.js runtime). Same gate, same matcher.
+export function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname
   if (PUBLIC_PREFIXES.some((p) => path.startsWith(p))) return NextResponse.next()
 

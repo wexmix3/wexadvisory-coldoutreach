@@ -6,7 +6,7 @@
     "dev": "next dev -p 3002",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "prepare": "husky"
   },
   "dependencies": {
@@ -15,16 +15,16 @@
     "@trigger.dev/sdk": "4.4.6",
     "fast-xml-parser": "^5.10.1",
     "jszip": "^3.10.1",
-    "next": "14.2.35",
-    "react": "^18",
-    "react-dom": "^18"
+    "next": "16.5.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^20",
-    "@types/react": "^18",
-    "@types/react-dom": "^18",
-    "eslint": "^8",
-    "eslint-config-next": "14.2.35",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "16.5.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.0.8",
     "postcss": "^8",
