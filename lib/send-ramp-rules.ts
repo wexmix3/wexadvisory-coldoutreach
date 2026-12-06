@@ -48,5 +48,15 @@ export function contentProblems(subject: string, body: string): string[] {
   if (/\b(undefined|null|NaN)\b/.test(body + ' ' + subject)) p.push('a blank value (undefined/null)')
   if (!/reply\s+["“]?no["”]?/i.test(body)) p.push('no reply-"no" opt-out line')
   if (!/418 Broadway/.test(body)) p.push('no postal address')
+  // aios context/cold-email-standard.md (2026-12-05): one shot per prospect, so the copy rules are checked on every
+  // rendered email, not just on the template.
+  const message = body.split(/\n\s*Max Wexley\s*\n/)[0].replace(/^Hi [^\n]*,\s*/, '')
+  const words = message.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w)).length
+  if (words > MAX_BODY_WORDS) p.push(`body is ${words} words (max ${MAX_BODY_WORDS})`)
+  if (/\bmy guess\b|something quicker|hope (this|you're|you are)|—/i.test(body + ' ' + subject)) p.push('a banned phrase (guess, second offer, filler or em dash)')
+  if (/\bthe the\b|'s's\b|[™®]|â|Â|�/i.test(body + ' ' + subject)) p.push('broken grammar or characters from the fill')
   return p
 }
+
+/** Words between the greeting and the signature. Hunter: 20-39 words get the most replies; Gong: 100 or fewer. */
+export const MAX_BODY_WORDS = 90
