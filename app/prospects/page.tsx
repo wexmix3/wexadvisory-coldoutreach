@@ -15,6 +15,7 @@ const STATUS_OPTIONS: { value: string; label: string }[] = [
   { value: 'unsubscribed', label: 'Unsubscribed' },
   { value: 'bounced', label: 'Bounced' },
   { value: 'exhausted', label: 'Exhausted' },
+  { value: 'held', label: 'Held' },
 ]
 
 const STATUS_COLOR: Record<string, string> = {
@@ -27,6 +28,7 @@ const STATUS_COLOR: Record<string, string> = {
   unsubscribed: 'bg-red-100 text-red-600',
   bounced: 'bg-red-50 text-red-400',
   exhausted: 'bg-gray-100 text-gray-500',
+  held: 'bg-orange-100 text-orange-700',
 }
 
 function fmt(iso: string | null) {

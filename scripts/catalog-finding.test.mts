@@ -123,4 +123,27 @@ t('an example must start with a letter ("~ 5x Berberine" is skipped)', () => {
   assert.match(catalogFinding('x.com', products)!.sentence, /^Your Brain Complex is sold out/)
 })
 
+t('variant counts come from the product named, even when two titles clean to the same name (code review 2026-12-06)', () => {
+  const v = (available: boolean) => ({ available, price: '30.00' })
+  const products = [
+    // Sorted first (7 of 8 out), so it is the one quoted; its twin "Tee (Men)" has 1 of 2 out.
+    { title: 'Tee (Women)', variants: [...Array(7).fill(0).map(() => v(false)), v(true)] },
+    { title: 'Tee (Men)', variants: [v(false), v(true)] },
+    ...Array.from({ length: 10 }, (_, i) => ({ title: `Short ${i}`, variants: [v(false), v(true), v(true)] })),
+    ...Array.from({ length: 50 }, (_, i) => ({ title: `Stock ${i}`, variants: [v(true), v(true)] })),
+  ]
+  assert.match(catalogFinding('x.com', products)!.sentence, /^Your Tee is sold out in 7 of 8 variants\./)
+})
+
+t('singular names ending in s get "is"; dashes never reach an example', () => {
+  const v = (available: boolean) => ({ available, price: '30.00' })
+  const store = (title: string) => [
+    { title, variants: [v(false)] },
+    ...Array.from({ length: 5 }, (_, i) => ({ title: `Other ${i}`, variants: [v(false)] })),
+    ...Array.from({ length: 40 }, (_, i) => ({ title: `In Stock ${i}`, variants: [v(true)] })),
+  ]
+  assert.match(catalogFinding('x.com', store('Waxed Canvas'))!.sentence, /^Your Waxed Canvas is sold out/)
+  assert.match(catalogFinding('x.com', store('Trail Runner — Black'))!.sentence, /^Your Other 0 is sold out/)
+})
+
 console.log(`${n} tests passed`)

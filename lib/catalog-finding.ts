@@ -60,17 +60,23 @@ export function cleanName(title: string): string {
   return s.replace(/\s+/g, ' ').trim()
 }
 
-/** "Pointe Glow Band Leggings" and "Skin Flare Pants in black" are plural; "Run Tight in black" is not. */
-const isPlural = (name: string) => /[^su]s$/i.test(name.split(/\s+in\s+/)[0].split(/\s+/).pop() ?? '')
+/** "Pointe Glow Band Leggings" and "Skin Flare Pants in black" are plural; "Run Tight in black" and "Canvas Tote" are not. */
+const SINGULAR_S = /^(canvas|atlas|iris|tennis|bus|gas|lens|chaos|bias|plus|pegasus|nexus|apparatus|series|species)$/i
+const isPlural = (name: string) => {
+  const last = name.split(/\s+in\s+/)[0].split(/\s+/).pop() ?? ''
+  return /[^su]s$/i.test(last) && !SINGULAR_S.test(last)
+}
 const verb = (name: string) => (isPlural(name) ? 'are' : 'is')
 
-function examples(products: CatalogProduct[], n: number): string[] {
-  const out: string[] = []
+/** Up to n quotable products, each with the clean name we print, so counts are always read off the same product. */
+function examples(products: CatalogProduct[], n: number): { name: string; product: CatalogProduct }[] {
+  const out: { name: string; product: CatalogProduct }[] = []
   for (const p of products) {
     const t = cleanName(p.title)
     // Must start with a letter: "~ 5x Berberine..." (a real title, 2026-12-06) reads as junk after "Your".
-    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:]/.test(t) || !/^\p{L}/u.test(t)) continue
-    if (!out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t)
+    // No dashes of any kind: the send gate blocks em dashes, and a blocked email still takes a daily slot.
+    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:–—]/.test(t) || !/^\p{L}/u.test(t)) continue
+    if (!out.some((o) => o.name.toLowerCase() === t.toLowerCase())) out.push({ name: t, product: p })
     if (out.length === n) break
   }
   return out
@@ -90,7 +96,7 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
   // MAX_SHARE applies to the kind of gap being quoted (a 23% fully-sold-out fact stays true even if many other products
   // are missing a size).
   if (soldOut >= SOLD_OUT_MIN && soldOut / total >= SOLD_OUT_SHARE && soldOut / total <= MAX_SHARE) {
-    const ex = examples(soldOutList, 2)
+    const ex = examples(soldOutList, 2).map((e) => e.name)
     if (ex.length) {
       return {
         kind: 'sold_out',
@@ -102,14 +108,15 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
   if (sizesOut >= SIZES_OUT_MIN && sizesOut / total >= SIZES_OUT_SHARE && sizesOut / total <= MAX_SHARE) {
     // Quote the product with the largest share of its options gone: "7 of its 8" lands, "1 of its 7" does not.
     const outShare = (p: CatalogProduct) => p.variants.filter((v) => !v.available).length / p.variants.length
-    const ex = examples([...sizesOutList].sort((a, b) => outShare(b) - outShare(a)), 1)
-    if (ex.length) {
-      const p = sizesOutList.find((x) => cleanName(x.title) === ex[0])!
+    const [pick] = examples([...sizesOutList].sort((a, b) => outShare(b) - outShare(a)), 1)
+    if (pick) {
+      // Counts come from the exact product named, never a lookup by name (two titles can clean to the same name).
+      const p = pick.product
       const out = p.variants.filter((v) => !v.available).length
       return {
         kind: 'sizes_out',
-        sentence: `Your ${ex[0]} ${verb(ex[0])} sold out in ${out} of ${p.variants.length} variants. ${sizesOut - 1} other products on your site have gaps too.`,
-        data: { total, soldOut, sizesOut, examples: ex },
+        sentence: `Your ${pick.name} ${verb(pick.name)} sold out in ${out} of ${p.variants.length} variants. ${sizesOut - 1} other products on your site have gaps too.`,
+        data: { total, soldOut, sizesOut, examples: [pick.name] },
       }
     }
   }

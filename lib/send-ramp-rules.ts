@@ -54,7 +54,8 @@ export function contentProblems(subject: string, body: string): string[] {
   const words = message.split(/\s+/).filter((w) => /[a-z0-9]/i.test(w)).length
   if (words > MAX_BODY_WORDS) p.push(`body is ${words} words (max ${MAX_BODY_WORDS})`)
   if (/\bmy guess\b|something quicker|hope (this|you're|you are)|—/i.test(body + ' ' + subject)) p.push('a banned phrase (guess, second offer, filler or em dash)')
-  if (/\bthe the\b|'s's\b|[™®]|â|Â|�/i.test(body + ' ' + subject)) p.push('broken grammar or characters from the fill')
+  // Mojibake signatures only ("â€", "Ã©", stray "Â" before a symbol, U+FFFD), so real names like "Château" still pass.
+  if (/\bthe the\b|'s's\b|[™®]/i.test(body + ' ' + subject) || /â€|Ã[\u0080-¿©]|Â[\u0080-¿]|�/.test(body + ' ' + subject)) p.push('broken grammar or characters from the fill')
   return p
 }
 

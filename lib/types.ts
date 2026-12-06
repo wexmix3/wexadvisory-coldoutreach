@@ -8,6 +8,7 @@ export type ProspectStatus =
   | 'unsubscribed'
   | 'bounced'
   | 'exhausted'
+  | 'held' // parked at copy review (migration 032); no send path reads it
 
 export interface Prospect {
   id: string
