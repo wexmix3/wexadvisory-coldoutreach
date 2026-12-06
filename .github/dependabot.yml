@@ -1,0 +1,16 @@
+# Security fixes only (no routine version bumps). Set up 2026-12-05 (AUTO PATCH).
+# Patch/minor fixes come as one grouped PR that .github/workflows/security-automerge.yml
+# tests and merges. Each major gets its own PR and waits for Max (listed in the Monday
+# security email from wexmix3/ai-operating-system).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      security-patch-minor:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

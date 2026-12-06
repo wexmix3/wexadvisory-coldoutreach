@@ -1,0 +1,47 @@
+name: Security auto-merge
+# Dependabot security PRs: install, typecheck, run the tests that need no live data, then
+# squash-merge patch/minor fixes. Vercel deploys the merge; a failed build leaves the old
+# version live. Majors stay open for Max. Run it by hand (Actions > Run workflow) to check
+# the gate on the default branch without merging anything. Set up 2026-12-05 (AUTO PATCH).
+on:
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: security-automerge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-merge:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Tests
+        run: for t in crm-plan send-ramp campaign-routing catalog-finding; do npx -y tsx "scripts/$t.test.mts"; done
+      - name: Read update type
+        id: meta
+        if: github.event_name == 'pull_request'
+        uses: dependabot/fetch-metadata@v2
+      - name: Merge patch/minor
+        if: >-
+          github.event_name == 'pull_request' &&
+          (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
+           steps.meta.outputs.update-type == 'version-update:semver-minor')
+        run: gh pr merge --squash --delete-branch "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
