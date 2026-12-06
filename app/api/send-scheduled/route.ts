@@ -7,7 +7,7 @@ import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
 import { sendPlain, messageIdHeader, GmailSendError } from '@/lib/gmail-send'
 import { evaluateRamp, pauseRamp, takeLock, releaseLock, GAPI_PREFIX } from '@/lib/send-ramp'
 import { contentProblems } from '@/lib/send-ramp-rules'
-import { initialReady, orderInitial, templateFits, ROUTED_CAMPAIGNS } from '@/lib/campaign-routing'
+import { initialReady, orderInitial, sendingAllowed, templateFits, ROUTED_CAMPAIGNS } from '@/lib/campaign-routing'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -92,11 +92,12 @@ async function buildQueue(opts: QueueOpts = {}): Promise<{ queue: QueueItem[]; h
   }
   const followupBatch = followups
     .filter(f => !opts.onlyFollowupIds || opts.onlyFollowupIds.has(f.prospect.id))
+    .filter(f => sendingAllowed(f.prospect))
     .filter(f => allowed(f.prospect))
     .slice(0, opts.totalCap ?? MAX_FOLLOWUP_PER_BATCH)
   const initialCap = opts.totalCap !== undefined ? Math.max(0, opts.totalCap - followupBatch.length) : MAX_INITIAL_PER_BATCH
   // Campaign prospects need a fresh finding to quote, and go first (lib/campaign-routing.ts).
-  const initialBatch: QueueItem[] = orderInitial((initial ?? []).filter((p) => initialReady(p)))
+  const initialBatch: QueueItem[] = orderInitial((initial ?? []).filter((p) => sendingAllowed(p) && initialReady(p)))
     .filter(allowed).slice(0, initialCap).map(p => ({ prospect: p, send_type: 'initial' as const }))
 
   // Not an error, but it must not look like a broken cron: the hold is working as designed

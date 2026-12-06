@@ -15,7 +15,10 @@ export type CatalogFinding = {
 const NOT_STOCK = /\b(gift ?cards?|gift ?certificates?|gift ?wrap|gift ?bag|e-?gift|samples?|insert|shipping protection|route protection|donation)\b/i
 // Counted, but a weak example to quote back to a founder.
 // "free" / "gift with": giveaways ("White Logo Tee (Free Tee with 6th Order)", seen on a real store 2026-12-04).
-const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery|free|gift with|giveaway)\b/i
+// v21 review 2026-12-05 (aios context/cold-email-standard.md): never quote something a brand runs out of on purpose
+// or that isn't its real product: collabs ("Kofuzi X PATH Cap"), seasonal/limited runs ("SEASONAL FLAVOR: Mango"),
+// multipacks, and merch (caps, bottles, frothers) - a founder shrugs at those.
+const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery|free|gift with|giveaway|x|collab|seasonal|limited|pre-?order|packs?|hats?|caps?|snapbacks?|beanies?|stickers?|bottles?|frothers?|shakers?|tumblers?|mugs?|totes?)\b/i
 
 // Thresholds: a finding has to be big enough that the founder would not shrug at it.
 const SOLD_OUT_MIN = 5
@@ -23,6 +26,9 @@ const SOLD_OUT_SHARE = 0.08
 const SIZES_OUT_MIN = 10
 const SIZES_OUT_SHARE = 0.15
 const MIN_PRODUCTS = 10
+// Above this share the gaps are almost always deliberate (end of season, retired colorways, pre-order setups) or a data
+// quirk: Janji 80%, rabbit 71%, Year of Ours 96% of products with a variant out (2026-12-04). No finding.
+const MAX_SHARE = 0.6
 
 /** Should a daily catalog run be reported as failed? Every store errored, or most of a real batch did. */
 export const runFailed = (r: { checked: number; errors: string[] }) =>
@@ -42,18 +48,32 @@ export function tidyTitle(t: string): string {
   return /[a-z]/.test(s) ? s : s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
 }
 
+/**
+ * A product title as a person would say it in an email.
+ * "The Brain Complex (4-IN-1 Natural Nootropic)" -> "Brain Complex"; "Djuna Tee - Black/Creme" -> "Djuna Tee in black/creme";
+ * "Yukari Windshield Glossy Black, D+ Water Gray" -> "Yukari Windshield Glossy Black"; trademark marks dropped.
+ */
+export function cleanName(title: string): string {
+  let s = tidyTitle(title).replace(/[™®©]/g, '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/^the\s+/i, '').split(',')[0]
+  const dash = s.split(/\s+-\s+/)
+  if (dash.length > 1) s = `${dash[0]} in ${dash.slice(1).join(' ').toLowerCase()}`
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+/** "Pointe Glow Band Leggings" and "Skin Flare Pants in black" are plural; "Run Tight in black" is not. */
+const isPlural = (name: string) => /[^su]s$/i.test(name.split(/\s+in\s+/)[0].split(/\s+/).pop() ?? '')
+const verb = (name: string) => (isPlural(name) ? 'are' : 'is')
+
 function examples(products: CatalogProduct[], n: number): string[] {
   const out: string[] = []
   for (const p of products) {
-    const t = tidyTitle(p.title)
-    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length > 45 || /["“”]/.test(t)) continue
+    const t = cleanName(p.title)
+    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:]/.test(t)) continue
     if (!out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t)
     if (out.length === n) break
   }
   return out
 }
-
-const quoteList = (xs: string[]) => xs.map((x) => `"${x}"`).join(' and ')
 
 export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFinding | null {
   const products = all.filter((p) => p.variants?.length && !NOT_STOCK.test(`${p.title} ${p.product_type ?? ''}`) && !isFree(p))
@@ -64,12 +84,15 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
   const soldOut = soldOutList.length
   const sizesOut = sizesOutList.length
 
+  // The first email opens on this sentence (initial v21): their product first, then the count. Never a raw count plus
+  // a domain, which reads like a scrape (fresh-context review 2026-12-05).
+  if ((soldOut + sizesOut) / total > MAX_SHARE) return null
   if (soldOut >= SOLD_OUT_MIN && soldOut / total >= SOLD_OUT_SHARE) {
     const ex = examples(soldOutList, 2)
     if (ex.length) {
       return {
         kind: 'sold_out',
-        sentence: `${soldOut} of the ${total} products on ${domain} show as sold out right now, including ${quoteList(ex)}.`,
+        sentence: `Your ${ex[0]} ${verb(ex[0])} sold out, and so are ${soldOut - 1} other products on your site.`,
         data: { total, soldOut, sizesOut, examples: ex },
       }
     }
@@ -79,11 +102,11 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
     const outShare = (p: CatalogProduct) => p.variants.filter((v) => !v.available).length / p.variants.length
     const ex = examples([...sizesOutList].sort((a, b) => outShare(b) - outShare(a)), 1)
     if (ex.length) {
-      const p = sizesOutList.find((x) => tidyTitle(x.title) === ex[0])!
+      const p = sizesOutList.find((x) => cleanName(x.title) === ex[0])!
       const out = p.variants.filter((v) => !v.available).length
       return {
         kind: 'sizes_out',
-        sentence: `${sizesOut} of the ${total} products on ${domain} have at least one size or option sold out right now, including "${ex[0]}" (${out} of its ${p.variants.length} options).`,
+        sentence: `Your ${ex[0]} ${verb(ex[0])} sold out in ${out} of ${p.variants.length} variants. ${sizesOut - 1} other products on your site have gaps too.`,
         data: { total, soldOut, sizesOut, examples: ex },
       }
     }

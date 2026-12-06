@@ -2,7 +2,7 @@
 // real send content check). Run: node scripts/campaign-routing.test.mts
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { templateFits, initialReady, orderInitial } from '../lib/campaign-routing.ts'
+import { templateFits, initialReady, orderInitial, sendingAllowed } from '../lib/campaign-routing.ts'
 import { contentProblems } from '../lib/send-ramp-rules.ts'
 import { catalogFinding, runFailed } from '../lib/catalog-finding.ts'
 
@@ -54,9 +54,14 @@ t('campaign prospects take the first slots, order otherwise kept', () => {
   assert.deepEqual(orderInitial(ps).map((p) => p.id), [2, 4, 1, 3])
 })
 
-// Pull the three campaign templates out of the migration and fill them like lib/tokens.ts does.
-const sql = fs.readFileSync(new URL('../migrations/031_shopify_catalog_campaign.sql', import.meta.url), 'utf8')
-const rows = [...sql.matchAll(/\('(initial|followup1|followup2)', 20, 'Shopify brands', true, false,\s*'([^']*)',\s*E'((?:[^']|'')*)'\)/g)]
+t('generic sequence is off: only routed-campaign prospects get any automated email (Max 2026-12-05)', () => {
+  assert.equal(sendingAllowed({ campaign: C }), true)
+  for (const c of [null, undefined, 'SEO pitch', 'Weekly Money Report']) assert.equal(sendingAllowed({ campaign: c }), false, String(c))
+})
+
+// Pull the three live campaign templates (v21) out of the migration and fill them like lib/tokens.ts does.
+const sql = fs.readFileSync(new URL('../migrations/032_shopify_v21_standard.sql', import.meta.url), 'utf8')
+const rows = [...sql.matchAll(/\('(initial|followup1|followup2)', 21, 'Shopify brands', true, false,\s*'([^']*)',\s*E'((?:[^']|'')*)'\)/g)]
   .map((m) => ({ type: m[1], subject: m[2], body: m[3].replace(/''/g, "'").replace(/\\n/g, '\n') }))
 
 t('migration holds exactly one initial and two follow-ups for the campaign', () => {
@@ -79,6 +84,25 @@ t('an unfilled finding is blocked by the content check, never sent with a hole',
   const r = rows[0]
   const noFinding = r.body.replace(/\{\{contact_name\}\}/g, 'Dana').replace(/\{\{business_name\}\}/g, 'Chunks').replace(/\{\{store_domain\}\}/g, 'chunks.shop')
   assert.ok(contentProblems('x', noFinding).includes('an unfilled {{token}}'))
+})
+
+t('signature says New York City; the postal address stays in the footer (CAN-SPAM)', () => {
+  for (const r of rows) {
+    assert.match(r.body, /\nFounder, Wex Advisory\nNew York City, NY\n/)
+    assert.match(r.body, /reply "no"[^\n]*\nWex Advisory LLC, 418 Broadway, Ste N, Albany, NY 12207$/i)
+  }
+})
+
+t('every email names the same offer: a sample morning email', () => {
+  for (const r of rows) assert.match(r.body, /morning email/, `${r.type} must name the offer`)
+})
+
+t('the content gate blocks the old failure modes', () => {
+  const ok = fill(rows[0].body)
+  assert.ok(contentProblems('x', ok.replace('Some of that', 'My guess is that some of that')).some((p) => /banned/.test(p)))
+  assert.ok(contentProblems('x', ok.replace('Some of that', 'Something quicker first, though: some of that')).some((p) => /banned/.test(p)))
+  assert.ok(contentProblems('x', ok.replace('Your ', 'Your the the ')).some((p) => /grammar/.test(p)))
+  assert.ok(contentProblems('x', ok.replace('They run', 'They run it daily. '.repeat(20) + 'They run')).some((p) => /words/.test(p)))
 })
 
 t('copy never names a client and makes no invented numbers', () => {

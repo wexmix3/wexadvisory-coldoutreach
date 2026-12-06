@@ -11,6 +11,14 @@ export const SHOPIFY_CAMPAIGN = 'Shopify brands'
 // Campaigns that have their own templates. Add one here only together with its templates.
 export const ROUTED_CAMPAIGNS: ReadonlySet<string> = new Set([SHOPIFY_CAMPAIGN])
 
+// The generic sequence (campaign NULL: v7/v9/v10 and their follow-ups) is OFF. Max, 2026-12-05, after the 1836 Property
+// Management email: "you get one shot with cold emails - they need to be perfect with 0 room for error". Generic
+// prospects get no first email and no follow-up until a generic rewrite passes aios context/cold-email-standard.md.
+export const GENERIC_SENDING = false
+
+/** May this prospect get any automated email right now? */
+export const sendingAllowed = (p: HasCampaign) => GENERIC_SENDING || routedCampaign(p) !== null
+
 type HasCampaign = { campaign?: string | null }
 type Ready = HasCampaign & { finding?: string | null; finding_checked_at?: string | null }
 
