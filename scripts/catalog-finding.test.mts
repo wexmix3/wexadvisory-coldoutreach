@@ -102,4 +102,25 @@ t('a store with most of its catalog out gets no finding (deliberate or a data qu
   assert.equal(catalogFinding('x.com', products), null)
 })
 
+t('the share cap applies to the quoted kind: a 23% sold-out fact survives many size gaps (Bandit, 2026-12-06)', () => {
+  const v = (available: boolean) => ({ available, price: '30.00' })
+  const products = [
+    ...Array.from({ length: 23 }, (_, i) => ({ title: `Run Tight ${i}`, variants: [v(false), v(false)] })),
+    ...Array.from({ length: 50 }, (_, i) => ({ title: `Jacket ${i}`, variants: [v(false), v(true)] })),
+    ...Array.from({ length: 27 }, (_, i) => ({ title: `Tee ${i}`, variants: [v(true), v(true)] })),
+  ]
+  assert.equal(catalogFinding('x.com', products)?.kind, 'sold_out')
+})
+
+t('an example must start with a letter ("~ 5x Berberine" is skipped)', () => {
+  const v = (available: boolean) => ({ available, price: '30.00' })
+  const products = [
+    { title: '~ 5x Berberine Enhanced', variants: [v(false)] },
+    { title: 'Brain Complex', variants: [v(false)] },
+    ...Array.from({ length: 4 }, (_, i) => ({ title: `Other ${i}`, variants: [v(false)] })),
+    ...Array.from({ length: 40 }, (_, i) => ({ title: `In Stock ${i}`, variants: [v(true)] })),
+  ]
+  assert.match(catalogFinding('x.com', products)!.sentence, /^Your Brain Complex is sold out/)
+})
+
 console.log(`${n} tests passed`)

@@ -68,7 +68,8 @@ function examples(products: CatalogProduct[], n: number): string[] {
   const out: string[] = []
   for (const p of products) {
     const t = cleanName(p.title)
-    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:]/.test(t)) continue
+    // Must start with a letter: "~ 5x Berberine..." (a real title, 2026-12-06) reads as junk after "Your".
+    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:]/.test(t) || !/^\p{L}/u.test(t)) continue
     if (!out.some((o) => o.toLowerCase() === t.toLowerCase())) out.push(t)
     if (out.length === n) break
   }
@@ -86,8 +87,9 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
 
   // The first email opens on this sentence (initial v21): their product first, then the count. Never a raw count plus
   // a domain, which reads like a scrape (fresh-context review 2026-12-05).
-  if ((soldOut + sizesOut) / total > MAX_SHARE) return null
-  if (soldOut >= SOLD_OUT_MIN && soldOut / total >= SOLD_OUT_SHARE) {
+  // MAX_SHARE applies to the kind of gap being quoted (a 23% fully-sold-out fact stays true even if many other products
+  // are missing a size).
+  if (soldOut >= SOLD_OUT_MIN && soldOut / total >= SOLD_OUT_SHARE && soldOut / total <= MAX_SHARE) {
     const ex = examples(soldOutList, 2)
     if (ex.length) {
       return {
@@ -97,7 +99,7 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
       }
     }
   }
-  if (sizesOut >= SIZES_OUT_MIN && sizesOut / total >= SIZES_OUT_SHARE) {
+  if (sizesOut >= SIZES_OUT_MIN && sizesOut / total >= SIZES_OUT_SHARE && sizesOut / total <= MAX_SHARE) {
     // Quote the product with the largest share of its options gone: "7 of its 8" lands, "1 of its 7" does not.
     const outShare = (p: CatalogProduct) => p.variants.filter((v) => !v.available).length / p.variants.length
     const ex = examples([...sizesOutList].sort((a, b) => outShare(b) - outShare(a)), 1)
