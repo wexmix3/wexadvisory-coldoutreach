@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { catalogFinding, storeDomain, type CatalogProduct } from './catalog-finding'
 import { FINDING_MAX_AGE_HOURS, SHOPIFY_CAMPAIGN } from './campaign-routing'
+import { isCore, verticalOf } from './shopify-verticals'
 
 // Reads a Shopify store's public catalog. Most Shopify stores serve /products.json without auth; a store that
 // doesn't (not Shopify, or the endpoint is closed) gets kind 'no_catalog' and no catalog email.
@@ -43,7 +44,7 @@ export async function runCatalogFindings(sb: SupabaseClient, opts: { limit?: num
   const t0 = Date.now()
   const budget = opts.budgetMs ?? 45_000
   const staleBefore = new Date(Date.now() - FINDING_MAX_AGE_HOURS * 3600_000).toISOString()
-  const { data, error } = await sb.from('prospects').select('id, business_name, website')
+  const { data, error } = await sb.from('prospects').select('id, business_name, website, industry')
     .eq('campaign', SHOPIFY_CAMPAIGN).eq('status', 'queued')
     .or(`finding_attempted_at.is.null,finding_attempted_at.lt.${staleBefore}`)
     .order('finding_attempted_at', { ascending: true, nullsFirst: true })
@@ -58,7 +59,9 @@ export async function runCatalogFindings(sb: SupabaseClient, opts: { limit?: num
     let update: Record<string, unknown>
     try {
       if (!domain) throw new NoCatalogError('no website')
-      const f = catalogFinding(domain, await fetchCatalog(domain, t0 + budget))
+      // A prospect with a category only ever has a core product quoted (a supplement brand's hoodie is merch).
+      const v = verticalOf(p.industry)
+      const f = catalogFinding(domain, await fetchCatalog(domain, t0 + budget), v ? { isCore: isCore(v) } : {})
       update = f
         ? { finding: f.sentence, finding_kind: f.kind, finding_data: f.data }
         : { finding: null, finding_kind: 'none', finding_data: null }

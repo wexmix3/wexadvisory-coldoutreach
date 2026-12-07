@@ -18,7 +18,7 @@ const NOT_STOCK = /\b(gift ?cards?|gift ?certificates?|gift ?wrap|gift ?bag|e-?g
 // v21 review 2026-12-05 (aios context/cold-email-standard.md): never quote something a brand runs out of on purpose
 // or that isn't its real product: collabs ("Kofuzi X PATH Cap"), seasonal/limited runs ("SEASONAL FLAVOR: Mango"),
 // multipacks, and merch (caps, bottles, frothers) - a founder shrugs at those.
-const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery|free|gift with|giveaway|x|collab|seasonal|limited|pre-?order|packs?|hats?|caps?|snapbacks?|beanies?|stickers?|bottles?|frothers?|shakers?|tumblers?|mugs?|totes?)\b/i
+const WEAK_EXAMPLE = /\b(bundles?|promo|kits?|sets?|duo|trio|mystery|free|gift with|giveaway|x|collab|seasonal|limited|pre-?order|packs?|hats?|caps?|snapbacks?|beanies?|stickers?|bottles?|frothers?|shakers?|tumblers?|mugs?|totes?|halloween|christmas|xmas|holiday|valentines?|easter|thanksgiving|spooky|pumpkin|spider web|wholesale|series|editions?|variety|minis?|personali[sz]ed|custom)\b/i
 
 // Thresholds: a finding has to be big enough that the founder would not shrug at it.
 const SOLD_OUT_MIN = 5
@@ -63,7 +63,8 @@ export function cleanName(title: string): string {
 /** "Pointe Glow Band Leggings" and "Skin Flare Pants in black" are plural; "Run Tight in black" and "Canvas Tote" are not. */
 const SINGULAR_S = /^(canvas|atlas|iris|tennis|bus|gas|lens|chaos|bias|plus|pegasus|nexus|apparatus|series|species)$/i
 const isPlural = (name: string) => {
-  const last = name.split(/\s+in\s+/)[0].split(/\s+/).pop() ?? ''
+  // Head noun comes before " in <color>", " with ..." or " for ..." ("Capris Leggings with Pockets", "Dress for Dogs and Cats").
+  const last = name.split(/\s+(?:in|with|for)\s+/)[0].split(/\s+/).pop() ?? ''
   return /[^su]s$/i.test(last) && !SINGULAR_S.test(last)
 }
 const verb = (name: string) => (isPlural(name) ? 'are' : 'is')
@@ -75,14 +76,16 @@ function examples(products: CatalogProduct[], n: number): { name: string; produc
     const t = cleanName(p.title)
     // Must start with a letter: "~ 5x Berberine..." (a real title, 2026-12-06) reads as junk after "Your".
     // No dashes of any kind: the send gate blocks em dashes, and a blocked email still takes a daily slot.
-    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:–—]/.test(t) || !/^\p{L}/u.test(t)) continue
+    if (WEAK_EXAMPLE.test(`${p.title} ${p.product_type ?? ''}`) || t.length < 3 || t.length > 45 || /["“”:–—[\]|]/.test(t) || !/^\p{L}/u.test(t) || /#|(^|\s)'|'(\s|$)/.test(t)) continue
     if (!out.some((o) => o.name.toLowerCase() === t.toLowerCase())) out.push({ name: t, product: p })
     if (out.length === n) break
   }
   return out
 }
 
-export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFinding | null {
+/** opts.isCore: only quote a product the brand actually sells (lib/shopify-verticals.ts); counts still cover the whole catalog. */
+export function catalogFinding(domain: string, all: CatalogProduct[], opts: { isCore?: (p: CatalogProduct) => boolean } = {}): CatalogFinding | null {
+  const core = opts.isCore ?? (() => true)
   const products = all.filter((p) => p.variants?.length && !NOT_STOCK.test(`${p.title} ${p.product_type ?? ''}`) && !isFree(p))
   const total = products.length
   if (total < MIN_PRODUCTS) return null
@@ -96,7 +99,7 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
   // MAX_SHARE applies to the kind of gap being quoted (a 23% fully-sold-out fact stays true even if many other products
   // are missing a size).
   if (soldOut >= SOLD_OUT_MIN && soldOut / total >= SOLD_OUT_SHARE && soldOut / total <= MAX_SHARE) {
-    const ex = examples(soldOutList, 2).map((e) => e.name)
+    const ex = examples(soldOutList.filter(core), 2).map((e) => e.name)
     if (ex.length) {
       return {
         kind: 'sold_out',
@@ -108,8 +111,9 @@ export function catalogFinding(domain: string, all: CatalogProduct[]): CatalogFi
   if (sizesOut >= SIZES_OUT_MIN && sizesOut / total >= SIZES_OUT_SHARE && sizesOut / total <= MAX_SHARE) {
     // Quote the product with the largest share of its options gone: "7 of its 8" lands, "1 of its 7" does not.
     const outShare = (p: CatalogProduct) => p.variants.filter((v) => !v.available).length / p.variants.length
-    const [pick] = examples([...sizesOutList].sort((a, b) => outShare(b) - outShare(a)), 1)
-    if (pick) {
+    const [pick] = examples(sizesOutList.filter(core).sort((a, b) => outShare(b) - outShare(a)), 1)
+    // "1 of 4 variants" is too weak a fact to open an email on: the quoted product must be at least half out.
+    if (pick && pick.product.variants.filter((v) => !v.available).length / pick.product.variants.length >= 0.5) {
       // Counts come from the exact product named, never a lookup by name (two titles can clean to the same name).
       const p = pick.product
       const out = p.variants.filter((v) => !v.available).length
