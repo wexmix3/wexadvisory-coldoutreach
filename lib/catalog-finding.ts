@@ -4,7 +4,17 @@
 // with plain node. Fetching lives in lib/catalog-fetch.ts.
 
 export type CatalogVariant = { title?: string; available: boolean; price: string }
-export type CatalogProduct = { title: string; product_type?: string; variants: CatalogVariant[] }
+export type CatalogProduct = { title: string; product_type?: string; variants: CatalogVariant[]; options?: { name: string; values?: string[] }[] }
+
+// What one of a product's variants is, in a shopper's words. Only used when exactly ONE option actually varies: most
+// apparel variants are size x color x length combinations (WOLACO, Arrowhead, Capelli on 2026-12-07), and calling those
+// "sizes" would be false. Anything else is "options".
+const UNIT: [RegExp, string][] = [[/size/i, 'sizes'], [/colou?r/i, 'colors'], [/flavou?r/i, 'flavors'], [/scent/i, 'scents'], [/length|inseam/i, 'lengths']]
+export function variantUnit(p: CatalogProduct): string {
+  const varying = (p.options ?? []).filter((o) => (o.values?.length ?? 0) > 1)
+  if (varying.length !== 1) return 'options'
+  return UNIT.find(([re]) => re.test(varying[0].name))?.[1] ?? 'options'
+}
 export type CatalogFinding = {
   kind: 'sold_out' | 'sizes_out'
   sentence: string
@@ -119,7 +129,9 @@ export function catalogFinding(domain: string, all: CatalogProduct[], opts: { is
       const out = p.variants.filter((v) => !v.available).length
       return {
         kind: 'sizes_out',
-        sentence: `Your ${pick.name} ${verb(pick.name)} sold out in ${out} of ${p.variants.length} variants. ${sizesOut - 1} other products on your site have gaps too.`,
+        // "variants" is Shopify jargon and "have gaps" read as unnatural (Haiku review, twice, 12-07). "Partly sold out"
+        // is true of every product counted in sizesOut (some variants out, some in).
+        sentence: `Your ${pick.name} ${verb(pick.name)} sold out in ${out} of ${p.variants.length} ${variantUnit(p)}, and ${sizesOut - 1} other products are partly sold out too.`,
         data: { total, soldOut, sizesOut, examples: [pick.name] },
       }
     }

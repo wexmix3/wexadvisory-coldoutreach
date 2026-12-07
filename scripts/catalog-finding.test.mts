@@ -2,7 +2,7 @@
 // Asserts structure and invariants, never exact sentences. Run: node scripts/catalog-finding.test.mts
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { catalogFinding, cleanName, tidyTitle, type CatalogProduct } from '../lib/catalog-finding.ts'
+import { catalogFinding, cleanName, tidyTitle, variantUnit, type CatalogProduct } from '../lib/catalog-finding.ts'
 
 let n = 0
 const t = (name: string, fn: () => void) => { fn(); n++; console.log('ok', name) }
@@ -132,7 +132,20 @@ t('variant counts come from the product named, even when two titles clean to the
     ...Array.from({ length: 10 }, (_, i) => ({ title: `Short ${i}`, variants: [v(false), v(true), v(true)] })),
     ...Array.from({ length: 50 }, (_, i) => ({ title: `Stock ${i}`, variants: [v(true), v(true)] })),
   ]
-  assert.match(catalogFinding('x.com', products)!.sentence, /^Your Tee is sold out in 7 of 8 variants\./)
+  assert.match(catalogFinding('x.com', products)!.sentence, /^Your Tee is sold out in 7 of 8 options, and \d+ other products are partly sold out too\.$/)
+})
+
+t('the unit is named only when exactly one option varies (12-07: most apparel variants are size x color x length)', () => {
+  const o = (name: string, n: number) => ({ name, values: Array.from({ length: n }, (_, i) => `${name}${i}`) })
+  const p = (options: { name: string; values: string[] }[]) => ({ title: 'X', variants: [], options })
+  assert.equal(variantUnit(p([o('Size', 6)])), 'sizes')
+  assert.equal(variantUnit(p([o('Color', 1), o('Size', 6)])), 'sizes') // one color: only size varies
+  assert.equal(variantUnit(p([o('Color', 3), o('Size', 6)])), 'options') // combinations: never "sizes"
+  assert.equal(variantUnit(p([o('Color', 1), o('Size', 6), o('Length', 2)])), 'options') // WOLACO-style
+  assert.equal(variantUnit(p([o('Flavor', 4)])), 'flavors')
+  assert.equal(variantUnit(p([o('Waist Size', 8)])), 'sizes')
+  assert.equal(variantUnit(p([o('Denominations', 4)])), 'options')
+  assert.equal(variantUnit({ title: 'X', variants: [] }), 'options') // no options data (test fixtures)
 })
 
 t('singular names ending in s get "is"; dashes never reach an example', () => {
