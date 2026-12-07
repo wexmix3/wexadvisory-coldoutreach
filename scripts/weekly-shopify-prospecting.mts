@@ -21,6 +21,8 @@ import Anthropic from '@anthropic-ai/sdk'
 import { jsonSchemaOutputFormat } from '@anthropic-ai/sdk/helpers/json-schema'
 import { catalogFinding, type CatalogProduct } from '../lib/catalog-finding.ts'
 import { VERTICALS, VERTICAL_NAMES, industryFor, isCore, offSeason, ownBrandShare, verticalShare, type Vertical } from '../lib/shopify-verticals.ts'
+import { contentProblems } from '../lib/send-ramp-rules.ts'
+import { shortBusinessName } from '../lib/business-name.ts'
 
 const args = process.argv.slice(2)
 const dry = args.includes('--dry')
@@ -173,14 +175,25 @@ async function judge(brand: string, vertical: Vertical, opener: string, quoted: 
   }
 }
 
+// The approved first email, filled the way lib/tokens.ts fills it, then the same content check send-scheduled runs.
+// The greeting name is excluded from the word count, so a placeholder first name is exact enough.
+let initialTemplate: { subject: string; body_html: string } | null = null
+function firstEmailProblems(brand: string, domain: string, finding: string): string[] {
+  const fill = (s: string) => s.replace(/\{\{finding\}\}/g, finding).replace(/\{\{store_domain\}\}/g, domain)
+    .replace(/\{\{business_name\}\}/g, shortBusinessName(brand)).replace(/\{\{contact_name\}\}/g, 'Alex')
+  return contentProblems(fill(initialTemplate!.subject), fill(initialTemplate!.body_html))
+}
+
 type Pair = { vertical: Vertical; keyword: string; page: number }
 type Added = { brand: string; name: string; email: string; vertical: Vertical; keyword: string; opener: string; via: 'hunter' | 'firecrawl' }
 
 async function main() {
   // Preflight: never import into a campaign whose emails are not live.
-  const { data: live, error: tErr } = await sb.from('templates').select('type').eq('campaign', CAMPAIGN).eq('active', true)
+  const { data: live, error: tErr } = await sb.from('templates').select('type, subject, body_html').eq('campaign', CAMPAIGN).eq('active', true)
   if (tErr) throw new Error(`templates: ${tErr.message}`)
   if ((live ?? []).length < 3) throw new Error(`campaign templates not active (${(live ?? []).length} of 3); refusing to import`)
+  initialTemplate = (live ?? []).find((t) => t.type === 'initial') ?? null
+  if (!initialTemplate) throw new Error('no active initial template for the campaign')
 
   const prospects = await all<{ email: string; website: string | null }>('prospects', 'email, website')
   const supp = await all<{ domain: string }>('suppressed_domains', 'domain')
@@ -249,6 +262,12 @@ async function main() {
       if (!f) return no('no clean stock finding')
       const brand = brandName(org, storeName)
       if (!brand) return no('brand name would read badly')
+      // "Your Sunflower is sold out" (a candle scent): for home goods the name itself must say what the product is.
+      if (pair.vertical === 'home' && !VERTICALS.home.core.test(f.data.examples[0])) return no("product name doesn't say what it is")
+      // Build the real first email and run the real send check now, before any lookup credit is spent: a founder whose
+      // email the gate would block still takes a daily send slot (Sol Sister Sport, 91 words, 12-07).
+      const problems = firstEmailProblems(brand, domain, f.sentence)
+      if (problems.length) return no(`fails the send check (${problems[0]})`)
       // Last check, same as the human review on 12-06: would the founder take this opener seriously? Default no.
       const verdict = await oneAtATime(() => judge(brand, pair.vertical, f.sentence, f.data.examples[0], products))
       if (!verdict.pass) { judgeRejects.push(verdict.reason); return no('rejected at final review') }
