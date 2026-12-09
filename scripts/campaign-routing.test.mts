@@ -59,10 +59,22 @@ t('generic sequence is off: only routed-campaign prospects get any automated ema
   for (const c of [null, undefined, 'SEO pitch', 'Weekly Money Report']) assert.equal(sendingAllowed({ campaign: c }), false, String(c))
 })
 
-// Pull the three live campaign templates (v21) out of the migration and fill them like lib/tokens.ts does.
-const sql = fs.readFileSync(new URL('../migrations/032_shopify_v21_standard.sql', import.meta.url), 'utf8')
-const rows = [...sql.matchAll(/\('(initial|followup1|followup2)', 21, 'Shopify brands', true, false,\s*'([^']*)',\s*E'((?:[^']|'')*)'\)/g)]
-  .map((m) => ({ type: m[1], subject: m[2], body: m[3].replace(/''/g, "'").replace(/\\n/g, '\n') }))
+// Pull the live campaign templates out of the migrations (later files replace earlier variants of the same type:
+// 034 replaced follow-up 1) and fill them like lib/tokens.ts does.
+const LIVE = ['032_shopify_v21_standard.sql', '034_shopify_followup1_v22.sql']
+const byType = new Map<string, { type: string; subject: string; body: string }>()
+for (const f of LIVE) {
+  const sql = fs.readFileSync(new URL(`../migrations/${f}`, import.meta.url), 'utf8')
+  for (const m of sql.matchAll(/\('(initial|followup1|followup2)', \d+, 'Shopify brands', true, false,\s*'([^']*)',\s*E'((?:[^']|'')*)'\)/g))
+    byType.set(m[1], { type: m[1], subject: m[2], body: m[3].replace(/''/g, "'").replace(/\\n/g, '\n') })
+}
+const rows = ['initial', 'followup1', 'followup2'].map((t) => byType.get(t)!).filter(Boolean)
+
+t('follow-up 1 makes no claim we cannot see (Max "yes FU1" 2026-12-09: no "variants", no "ran low")', () => {
+  const fu1 = byType.get('followup1')!.body
+  assert.doesNotMatch(fu1, /variants|ran low|running low/i)
+  assert.match(fu1, /what sold out, product by product/)
+})
 
 t('migration holds exactly one initial and two follow-ups for the campaign', () => {
   assert.deepEqual(rows.map((r) => r.type), ['initial', 'followup1', 'followup2'])
