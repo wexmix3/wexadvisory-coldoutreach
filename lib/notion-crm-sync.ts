@@ -97,7 +97,7 @@ function toProps(f: CrmFields): Record<string, unknown> {
   return p
 }
 
-const PROSPECT_COLS = 'id,business_name,contact_name,email,status,notes,campaign,industry,initial_sent_at,followup1_sent_at,followup2_sent_at,replied_at'
+const PROSPECT_COLS = 'id,business_name,contact_name,email,status,notes,campaign,industry,initial_sent_at,followup1_sent_at,followup2_sent_at,replied_at,crm_stage'
 
 async function loadProspects(sb: SupabaseClient): Promise<CrmProspect[]> {
   const out: CrmProspect[] = []
@@ -163,6 +163,21 @@ export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = ne
     }
   }
 
+  // Copy each row's Stage back onto the prospect (prospects.crm_stage), so the Monday scorecard can let Max's
+  // judgment override the automatic reply tag without reading Notion itself. Only unambiguous one-row matches.
+  let stagesCopied = 0
+  for (const p of prospects) {
+    const matches = byAddr.get(p.email.trim().toLowerCase()) ?? []
+    if (matches.length > 1) continue // ambiguous: leave as is (already listed under skipped when CRM-worthy)
+    const stage = matches[0]?.stage ?? null // no row any more (deleted in Notion) clears a stale stage
+    if (stage === (p.crm_stage ?? null)) continue
+    if (apply) {
+      const { error } = await sb.from('prospects').update({ crm_stage: stage }).eq('id', p.id)
+      if (error) { res.failed.push(`${p.business_name}: crm_stage write: ${error.message}`); continue }
+    }
+    stagesCopied++
+  }
+
   // Campaigns: engine numbers + positive replies from the (just updated) Notion stages.
   const stats = campaignStats(prospects, rows)
   const campPages = await queryAll(campDs)
@@ -195,6 +210,7 @@ export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = ne
     ...res.skipped.map((c) => `  skipped: ${c}`),
     ...res.failed.map((c) => `  failed: ${c}`),
     `Campaigns: ${res.campaigns.join(' | ')}`,
+    `Stages copied to the engine: ${stagesCopied}`,
   ].join('\n')
   if (res.failed.length) throw new Error(`${res.failed.length} CRM row(s) failed. ${res.summary}`)
   return res

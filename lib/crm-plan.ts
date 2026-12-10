@@ -26,6 +26,7 @@ export type CrmProspect = {
   followup1_sent_at: string | null
   followup2_sent_at: string | null
   replied_at: string | null
+  crm_stage?: string | null // Max's Notion Stage, copied back by lib/notion-crm-sync.ts for the scorecard
 }
 
 // Plain values read from a Notion row (dates as YYYY-MM-DD, empty as null).

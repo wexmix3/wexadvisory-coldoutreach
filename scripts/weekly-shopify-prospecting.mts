@@ -302,7 +302,7 @@ async function main() {
         business_name: c.storeName.trim(), contact_name: found.name, email: found.email, website: `https://${c.domain}`,
         industry: industryFor(pair.vertical), campaign: CAMPAIGN, status: 'queued', fit_score: 80, enrichment_status: 'skipped',
         finding: f.sentence, finding_kind: f.kind, finding_data: f.data, finding_checked_at: new Date().toISOString(), finding_attempted_at: new Date().toISOString(),
-        notes: `[weekly prospecting ${today}] keyword "${pair.keyword}" p${pair.page}; ${found.title}; email via ${via}`,
+        notes: `[weekly prospecting ${today}] keyword "${pair.keyword}" p${pair.page}; ${found.title}; email via ${via}`, source_keyword: pair.keyword,
       })
       // Loud: a failed write must not look like a quiet week. Code only: Postgres messages can quote the email (public log).
       if (error) throw new Error(`insert failed (code ${error.code ?? 'unknown'})`)
@@ -329,6 +329,12 @@ async function main() {
     console.log(`dry run details (local only): ${file}`)
     return
   }
+  // The scorecard reads drop reasons and review numbers from here (they used to live only in the email). Loud on failure.
+  const { error: runErr } = await sb.from('prospecting_run').insert({
+    campaign: CAMPAIGN, searches, added: added.length, queued_after: queued, reasons, judge_calls: judgeCalls, judge_rejected: judgeRejects.length,
+    reveals, hunter_left: summary.hunterLeft, firecrawl_left: summary.firecrawl,
+  })
+  if (runErr) throw new Error(`prospecting_run write failed: ${runErr.message}`)
   await email(summary, added)
 }
 

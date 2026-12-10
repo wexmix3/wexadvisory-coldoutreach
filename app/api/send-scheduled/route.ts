@@ -246,7 +246,8 @@ async function sendViaGmailLocked(sb: ReturnType<typeof getSupabaseAdmin>) {
     }
 
     // Record the send (retry once). If it can't be recorded, today's count would be wrong: pause rather than guess.
-    const row = { prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: body, resend_id: `${GAPI_PREFIX}${sent.id}`, gmail_thread_id: sent.threadId, status: 'sent' }
+    // finding_kind = the opener this first email used (the prospect's finding is re-checked later; the scorecard needs this one).
+    const row = { prospect_id: prospect.id, template_type: send_type, variant: template.variant, subject, body_html: body, resend_id: `${GAPI_PREFIX}${sent.id}`, gmail_thread_id: sent.threadId, status: 'sent', finding_kind: send_type === 'initial' ? prospect.finding_kind ?? null : null }
     let { error: lErr } = await sb.from('email_log').insert(row)
     if (lErr) ({ error: lErr } = await sb.from('email_log').insert(row))
     results.sent++
