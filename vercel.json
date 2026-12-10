@@ -37,8 +37,8 @@
       "schedule": "30 14 * * 4"
     },
     {
-      "path": "/api/weekly-learning",
-      "schedule": "0 8 * * 6"
+      "path": "/api/scorecard",
+      "schedule": "45 13 * * 1"
     },
     {
       "path": "/api/daily-status?notify=true",

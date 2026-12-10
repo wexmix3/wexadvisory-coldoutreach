@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase'
 import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
+import { tagReply } from '@/lib/reply-tag'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -43,8 +44,12 @@ async function gmail<T>(path: string, token: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
+// Reply tagging stops starting new model calls after this, so the run always finishes inside maxDuration (60s).
+const TAG_BUDGET_MS = 30_000 // + one call at worst 2 x 8s (lib/reply-tag.ts) = 46s
+
 export async function GET(req: NextRequest) {
   if (!isAuthorized(req)) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const started = Date.now()
 
   const sb = getSupabaseAdmin()
   const { data: prospects, error } = await sb
@@ -65,7 +70,9 @@ export async function GET(req: NextRequest) {
   const q = encodeURIComponent('newer_than:4d -from:me -in:sent')
   const list = await gmail<{ messages?: { id: string }[] }>(`/messages?maxResults=200&q=${q}`, token)
 
-  const matched: { email: string; subject: string; optOut?: true }[] = []
+  const matched: { email: string; subject: string; optOut?: true; category: string | null }[] = []
+  const tagErrors: string[] = []
+  let tagTried = 0
   let skippedAuto = 0
   for (const { id } of list.messages ?? []) {
     const msg = await gmail<{ snippet?: string; payload?: { headers?: { name: string; value: string }[] } }>(
@@ -81,7 +88,9 @@ export async function GET(req: NextRequest) {
     if (AUTO_REPLY.test(subject)) { skippedAuto++; continue }
 
     const now = new Date().toISOString()
-    const optOut = isOptOut(subject, msg.snippet ?? '')
+    const snippet = msg.snippet ?? ''
+    const optOut = isOptOut(subject, snippet)
+    // Mark the reply FIRST: stopping follow-ups is this route's job, and the tag below must never delay or block it.
     const { error: upErr } = await sb
       .from('prospects')
       .update(
@@ -92,15 +101,37 @@ export async function GET(req: NextRequest) {
       .eq('id', prospectId)
       .in('status', IN_SEQUENCE)
     if (upErr) return NextResponse.json({ error: upErr.message, matched }, { status: 500 })
-    matched.push(optOut ? { email: addr, subject, optOut: true } : { email: addr, subject })
     byEmail.delete(addr)
+
+    // Then what the reply meant, for the scorecard (lib/reply-tag.ts). An opt-out is certain from the rule above;
+    // the rest goes to Haiku while there is time left in this run. A missing tag shows as "untagged", never a guess.
+    let tag: { category: string | null; error?: string } = { category: null }
+    if (optOut) tag = { category: 'not_interested' }
+    else if (Date.now() - started < TAG_BUDGET_MS) { tagTried++; tag = await tagReply(subject, snippet) }
+    else tag = { category: null, error: 'skipped: run time budget used' }
+    if (tag.error) tagErrors.push(tag.error)
+    const { error: tagErr } = await sb.from('prospects')
+      .update({ reply_category: tag.category, reply_tagged_by: tag.category ? (optOut ? 'rule' : 'haiku') : null, reply_snippet: snippet.slice(0, 500) })
+      .eq('id', prospectId)
+    if (tagErr) tagErrors.push(`tag write: ${tagErr.message}`)
+    matched.push(optOut ? { email: addr, subject, optOut: true, category: tag.category } : { email: addr, subject, category: tag.category })
   }
 
-  return NextResponse.json({
+  const body = {
     scanned: list.messages?.length ?? 0,
     inSequence: byEmail.size + matched.length,
     replied: matched,
     optedOut: matched.filter((m) => m.optOut).map((m) => m.email),
     skippedAuto,
-  })
+    tagErrors,
+  }
+  // Replies are already marked; but if every tag call failed (bad key, model gone), say so with a failing status.
+  const modelErrors = tagErrors.filter((e) => !e.startsWith('skipped') && !e.startsWith('tag write'))
+  const writeErrors = tagErrors.filter((e) => e.startsWith('tag write'))
+  if ((tagTried > 0 && modelErrors.length >= tagTried) || writeErrors.length) {
+    const error = writeErrors.length ? `${writeErrors.length} reply tag write(s) failed` : `all ${tagTried} reply tag calls failed`
+    console.error(`reply-scan: ${error}: ${writeErrors[0] ?? modelErrors[0]}`)
+    return NextResponse.json({ ...body, error }, { status: 500 })
+  }
+  return NextResponse.json(body)
 }
