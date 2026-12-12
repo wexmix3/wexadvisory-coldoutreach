@@ -8,8 +8,11 @@
 // Shopify-brand cold email: each first email quotes the brand's own public catalog (lib/catalog-finding.ts).
 // Max, 2026-12-03: e-com first.
 export const SHOPIFY_CAMPAIGN = 'Shopify brands'
+// 5-15 person service firms with an open admin/bookkeeper job posting; each first email quotes the posting
+// (lib/job-posting.ts). Offer: one tool on their own work, free, in 7 days. Max, 2026-12-11 (aios CLAUDE APPS GO).
+export const HIRING_CAMPAIGN = 'Hiring service firms'
 // Campaigns that have their own templates. Add one here only together with its templates.
-export const ROUTED_CAMPAIGNS: ReadonlySet<string> = new Set([SHOPIFY_CAMPAIGN])
+export const ROUTED_CAMPAIGNS: ReadonlySet<string> = new Set([SHOPIFY_CAMPAIGN, HIRING_CAMPAIGN])
 
 // The generic sequence (campaign NULL: v7/v9/v10 and their follow-ups) is OFF. Max, 2026-12-05, after the 1836 Property
 // Management email: "you get one shot with cold emails - they need to be perfect with 0 room for error". Generic
