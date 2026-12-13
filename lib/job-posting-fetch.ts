@@ -4,8 +4,8 @@ import { parsePosting, postingProblem, type PostingData } from './job-posting'
 
 // LinkedIn answers 429 after a handful of quick requests (seen 2026-12-11: 3 of 6 at 15s spacing from one IP; from
 // Vercel 2026-12-12 only 1 of 4 at 10s spacing got through), and Firecrawl does not scrape LinkedIn. So each run checks
-// just 2 prospects and the cron runs every 20 minutes, 06:00-13:40 UTC on weekdays, before send-scheduled at 14:00
-// (vercel.json): ~24 small runs a day. A rate-limited check is not stamped, so the next run retries it; one never
+// just 2 prospects, once an hour 00:00-13:00 UTC on weekdays, before send-scheduled at 14:00: 14 daily cron entries
+// in vercel.json, because the Vercel Hobby plan allows each cron only once a day (a */20 schedule fails the deploy). A rate-limited check is not stamped, so the next run retries it; one never
 // confirmed simply does not send that day. The sender's cap is 3-6 first emails a day across campaigns.
 const PER_RUN = 2
 const SPACING_MS = 10_000

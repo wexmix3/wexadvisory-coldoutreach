@@ -29,8 +29,60 @@
       "schedule": "0 13 * * 1-5"
     },
     {
-      "path": "/api/hiring-findings",
-      "schedule": "*/20 6-13 * * 1-5"
+      "path": "/api/hiring-findings?h=0",
+      "schedule": "0 0 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=1",
+      "schedule": "0 1 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=2",
+      "schedule": "0 2 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=3",
+      "schedule": "0 3 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=4",
+      "schedule": "0 4 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=5",
+      "schedule": "0 5 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=6",
+      "schedule": "0 6 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=7",
+      "schedule": "0 7 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=8",
+      "schedule": "0 8 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=9",
+      "schedule": "0 9 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=10",
+      "schedule": "0 10 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=11",
+      "schedule": "0 11 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=12",
+      "schedule": "0 12 * * 1-5"
+    },
+    {
+      "path": "/api/hiring-findings?h=13",
+      "schedule": "0 13 * * 1-5"
     },
     {
       "path": "/api/send-scheduled",
