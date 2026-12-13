@@ -29,16 +29,8 @@
       "schedule": "0 13 * * 1-5"
     },
     {
-      "path": "/api/hiring-findings?run=1",
-      "schedule": "0 11 * * 1-5"
-    },
-    {
-      "path": "/api/hiring-findings?run=2",
-      "schedule": "0 12 * * 1-5"
-    },
-    {
-      "path": "/api/hiring-findings?run=3",
-      "schedule": "20 13 * * 1-5"
+      "path": "/api/hiring-findings",
+      "schedule": "*/20 6-13 * * 1-5"
     },
     {
       "path": "/api/send-scheduled",

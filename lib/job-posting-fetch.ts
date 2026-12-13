@@ -2,11 +2,12 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { FINDING_MAX_AGE_HOURS, HIRING_CAMPAIGN } from './campaign-routing'
 import { parsePosting, postingProblem, type PostingData } from './job-posting'
 
-// LinkedIn answers 429 after a handful of quick requests (seen 2026-12-11: 3 of 6 at 15s spacing from one IP), and
-// Firecrawl does not scrape LinkedIn. So each run checks only the next few prospects, spaced out, and the cron runs
-// three times before send-scheduled (vercel.json). A rate-limited check is not stamped, so the next run retries it;
-// one never confirmed simply does not send that day. The sender's cap is 3-6 first emails a day across campaigns.
-const PER_RUN = 4
+// LinkedIn answers 429 after a handful of quick requests (seen 2026-12-11: 3 of 6 at 15s spacing from one IP; from
+// Vercel 2026-12-12 only 1 of 4 at 10s spacing got through), and Firecrawl does not scrape LinkedIn. So each run checks
+// just 2 prospects and the cron runs every 20 minutes, 06:00-13:40 UTC on weekdays, before send-scheduled at 14:00
+// (vercel.json): ~24 small runs a day. A rate-limited check is not stamped, so the next run retries it; one never
+// confirmed simply does not send that day. The sender's cap is 3-6 first emails a day across campaigns.
+const PER_RUN = 2
 const SPACING_MS = 10_000
 
 export type HiringRunResult = { checked: number; open: number; held: number; errors: string[]; stoppedEarly: boolean }
