@@ -9,6 +9,7 @@ export type Row = { label: string; value: string | number; tone?: 'muted' | 'war
 export type Section = ({ heading: string; note?: string }) & (
   | { rows: Row[] }
   | { bullets: string[] }
+  | { text: string } // a block kept as written (line breaks shown), e.g. a draft to paste
   | { table: { columns: string[]; rows: (string | number)[][] } })
 export type Report = {
   agent: string            // "Outreach"
@@ -33,6 +34,7 @@ const STATUS: Record<Status, { word: string; fg: string; bg: string }> = {
 }
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 
+const LONG = 32 // a row value longer than this sits under its label instead of beside it
 const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const tone = (t?: Row['tone']) => t === 'warn' ? C.warn : t === 'bad' ? C.bad : t === 'good' ? C.ok : t === 'muted' ? C.mute : C.ink
 
@@ -67,9 +69,14 @@ function sectionBlock(s: Section): string {
   const head = `<div style="font:700 15px/1.3 ${FONT};color:${C.ink};padding:16px 0 6px;border-top:1px solid ${C.line}">${esc(s.heading)}</div>`
   let body = ''
   if ('rows' in s) {
-    body = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${s.rows.map((r) => `<tr>
+    body = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0">${s.rows.map((r) => String(r.value).length > LONG
+      ? `<tr><td colspan="2" style="padding:6px 0"><div style="font:13px/1.4 ${FONT};color:${C.sub}">${esc(r.label)}</div>
+      <div style="font:14px/1.45 ${FONT};color:${tone(r.tone)}">${esc(r.value)}</div></td></tr>`
+      : `<tr>
       <td style="padding:5px 12px 5px 0;font:14px/1.4 ${FONT};color:${C.sub}">${esc(r.label)}</td>
       <td align="right" style="padding:5px 0;font:600 14px/1.4 ${FONT};color:${tone(r.tone)}">${esc(r.value)}</td></tr>`).join('')}</table>`
+  } else if ('text' in s) {
+    body = `<div style="white-space:pre-wrap;font:14px/1.5 ${FONT};color:${C.ink};background:${C.page};border-radius:8px;padding:10px 12px">${esc(s.text)}</div>`
   } else if ('bullets' in s) {
     body = s.bullets.map((b) => `<div style="font:14px/1.45 ${FONT};color:${C.ink};padding:4px 0 4px 14px;text-indent:-14px">&bull;&nbsp;${esc(b)}</div>`).join('')
   } else {
@@ -108,6 +115,7 @@ export function renderReportText(r: Report): string {
     out.push('', s.heading.toUpperCase())
     if ('rows' in s) s.rows.forEach((x) => out.push(`${x.label}: ${x.value}`))
     else if ('bullets' in s) s.bullets.forEach((b) => out.push(`- ${b}`))
+    else if ('text' in s) out.push(s.text)
     else { out.push(s.table.columns.join(' | ')); s.table.rows.forEach((row) => out.push(row.join(' | '))) }
     if (s.note) out.push(s.note)
   }
