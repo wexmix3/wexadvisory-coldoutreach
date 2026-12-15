@@ -23,6 +23,7 @@ import { catalogFinding, type CatalogProduct } from '../lib/catalog-finding.ts'
 import { VERTICALS, VERTICAL_NAMES, industryFor, isCore, offSeason, ownBrandShare, verticalShare, type Vertical } from '../lib/shopify-verticals.ts'
 import { contentProblems } from '../lib/send-ramp-rules.ts'
 import { shortBusinessName } from '../lib/business-name.ts'
+import { renderReportHtml, renderReportText, type Need, type Report, type Section } from '../lib/report-email.ts'
 
 const args = process.argv.slice(2)
 const dry = args.includes('--dry')
@@ -340,23 +341,39 @@ async function main() {
 
 async function email(s: { searches: number; added: number; hunterLeft: number; firecrawl: number; reveals: number; queued: number | null; reasons: Record<string, number>; judgeCalls: number; judgeRejected: number }, added: Added[]) {
   const below = s.added < 10
-  const lines = [
-    `${s.added} founders added to the Shopify campaign this week. Queue now ${s.queued}.`,
-    below ? `Below the 10/week the send ramp needs. Likely cause: ${s.hunterLeft <= HUNTER_FLOOR && s.reveals >= MAX_REVEALS ? 'free lookup credits ran out' : 'few stores passed the checks'}; next run tries new keywords automatically.` : '',
-    '',
-    ...added.map((a) => `- ${a.brand} (${a.vertical}): ${a.name} <${a.email}> via ${a.via}\n  Opens: ${a.opener}`),
-    '',
-    'Dropped (count by reason):',
-    ...Object.entries(s.reasons).sort((a, b) => b[1] - a[1]).map(([r, n]) => `- ${r}: ${n}`),
-    '',
-    `Final review (Claude Haiku): ${s.judgeCalls - s.judgeRejected} of ${s.judgeCalls} passed${s.judgeCalls >= 10 && s.judgeRejected / s.judgeCalls > 0.6 ? ' - rejecting most candidates, worth a calibration look' : ''}.`,
-    ...judgeRejects.slice(0, 8).map((r) => `  rejected: ${r}`),
-    `Searches run: ${s.searches}. Hunter searches left this month: ${s.hunterLeft}. Firecrawl credits left: ${s.firecrawl} (floor ${CREDIT_FLOOR}). Reveals used: ${s.reveals}.`,
-    'Nothing to do: these founders are queued and get the approved v21 email automatically. To hold one: set status to held.',
-  ].filter((l, i, a) => l !== '' || a[i - 1] !== '')
+  const judgeHot = s.judgeCalls >= 10 && s.judgeRejected / s.judgeCalls > 0.6
+  const needs: Need[] = []
+  if (below) needs.push({ text: `${s.added} added is below the 10 a week the send ramp needs. Likely cause: ${s.hunterLeft <= HUNTER_FLOOR && s.reveals >= MAX_REVEALS ? 'free lookup credits ran out' : 'few stores passed the checks'}. The next run tries new keywords automatically.` })
+  if (judgeHot) needs.push({ text: `The final review rejected ${s.judgeRejected} of ${s.judgeCalls} candidates, which is most of them. Its calibration is worth a look.` })
+  const sections: Section[] = []
+  if (added.length) sections.push({ heading: `Added this week (${added.length})`, bullets: added.map((a) => `${a.brand} (${a.vertical}): ${a.name} <${a.email}> via ${a.via}. Opens with: ${a.opener}`) })
+  const reasons = Object.entries(s.reasons).sort((x, y) => y[1] - x[1])
+  if (reasons.length) sections.push({ heading: 'Dropped, by reason', rows: reasons.map(([r, n]) => ({ label: r.charAt(0).toUpperCase() + r.slice(1), value: n })) })
+  if (judgeRejects.length) sections.push({ heading: 'Rejected at final review', bullets: judgeRejects.slice(0, 8), note: judgeRejects.length > 8 ? `First 8 of ${judgeRejects.length}.` : undefined })
+  sections.push({ heading: 'Credits and searches', rows: [
+    { label: 'Searches run', value: s.searches },
+    { label: 'Hunter searches left this month', value: s.hunterLeft },
+    { label: 'Firecrawl credits left', value: `${s.firecrawl} (floor ${CREDIT_FLOOR})` },
+    { label: 'Reveals used', value: s.reveals },
+  ] })
+  const report: Report = {
+    agent: 'Shopify prospects',
+    date: new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' }),
+    status: needs.length ? 'attention' : 'ok',
+    headline: `${s.added} founder${s.added === 1 ? '' : 's'} added to the Shopify campaign this week. Queue is now ${s.queued}.`,
+    needs,
+    stats: [
+      { label: 'Added this week', value: s.added, note: 'target 10' },
+      { label: 'In the queue', value: s.queued ?? 0 },
+      { label: 'Passed final review', value: `${s.judgeCalls - s.judgeRejected} of ${s.judgeCalls}` },
+      { label: 'Hunter searches left', value: s.hunterLeft },
+    ],
+    sections,
+    footer: 'Sent by the weekly Shopify prospecting run. Queued founders get the approved v21 email automatically. To hold one, set its status to held.',
+  }
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST', headers: { Authorization: `Bearer ${env('RESEND_CONFIRMATION_API_KEY')}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: 'Max Wexley <maxwexley@wexadvisory.com>', to: TO, subject: `Shopify prospects: ${s.added} added this week (queue ${s.queued})${below ? ' - below target' : ''}`, text: lines.join('\n') }),
+    body: JSON.stringify({ from: 'Max Wexley <maxwexley@wexadvisory.com>', to: TO, subject: `Shopify prospects: ${s.added} added this week (queue ${s.queued})${below ? ' - below target' : ''}`, html: renderReportHtml(report), text: renderReportText(report) }),
   })
   if (!r.ok) throw new Error(`summary email failed: HTTP ${r.status} ${(await r.text()).slice(0, 120)}`)
   console.log('summary email sent')

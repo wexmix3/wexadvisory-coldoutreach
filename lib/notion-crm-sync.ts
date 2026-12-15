@@ -110,7 +110,12 @@ async function loadProspects(sb: SupabaseClient): Promise<CrmProspect[]> {
   return out
 }
 
-export type CrmSyncResult = { created: string[]; updated: string[]; unchanged: number; skipped: string[]; failed: string[]; campaigns: string[]; summary: string }
+export type CrmSyncResult = {
+  created: string[]; updated: string[]; unchanged: number; skipped: string[]; failed: string[]; campaigns: string[]; summary: string
+  /** Same numbers as `campaigns`, for the report email's table. */
+  campaignStats?: { campaign: string; sent: number; replies: number; positive: number }[]
+  stagesCopied?: number
+}
 
 export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = new Date()): Promise<CrmSyncResult> {
   const crmDs = env('NOTION_CRM_DATA_SOURCE_ID')
@@ -202,8 +207,10 @@ export async function syncNotionCrm(sb: SupabaseClient, apply: boolean, now = ne
       await sleep(WRITE_GAP_MS)
     }
     res.campaigns.push(`${s.campaign}: ${s.sent} sent, ${s.replies} replies, ${s.positive} positive`)
+    ;(res.campaignStats ??= []).push({ campaign: s.campaign, sent: s.sent, replies: s.replies, positive: s.positive })
   }
 
+  res.stagesCopied = stagesCopied
   res.summary = [
     `Notion CRM: ${res.created.length} added, ${res.updated.length} updated, ${res.unchanged} unchanged${res.skipped.length ? `, ${res.skipped.length} skipped` : ''}${res.failed.length ? `, ${res.failed.length} FAILED` : ''}${apply ? '' : ' (dry run)'}`,
     ...res.created.map((c) => `  added: ${c}`),
