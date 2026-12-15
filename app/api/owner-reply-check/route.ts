@@ -30,6 +30,7 @@ export async function GET(req: NextRequest) {
         to: 'maxwexley@wexadvisory.com',
         subject: report.subject,
         html: report.html,
+        text: report.text,
       }),
     })
     if (!res.ok) throw new Error(`Resend HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`)

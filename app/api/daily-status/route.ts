@@ -7,15 +7,11 @@ import { syncManualPitches, manualSummaryLines, MANUAL_LOG_PREFIX } from '@/lib/
 import { syncNotionCrm } from '@/lib/notion-crm-sync'
 import { loadRamp } from '@/lib/send-ramp'
 import { STAGES } from '@/lib/send-ramp-rules'
+import { renderReportHtml, renderReportText } from '@/lib/report-email'
+import { buildDailyReport, dailySubject, type DailyEmailInput, type Supply } from '@/lib/daily-report'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
-
-const TEMPLATE_LABELS: Record<string, string> = {
-  initial: 'Initial',
-  followup1: 'Follow-up 1',
-  followup2: 'Follow-up 2',
-}
 
 type LogRow = {
   template_type: string
@@ -26,69 +22,10 @@ type LogRow = {
 // Same rules and defaults as send-scheduled.
 const MIN_FIT_SCORE = Number(process.env.MIN_FIT_SCORE ?? 50)
 
-// Discovery adds few prospects a day by design (Hunter allows 50 lookups a month),
-// so "added 0" for a day is normal and several days of it is not. The cron's own
-// response only reaches Vercel's logs; this puts the numbers in the daily email.
-type Supply = {
-  added_today: number
-  added_today_named: number
-  added_today_from_hunter: number
-  ready_to_send: number
-  owner_searched: number
-  owner_found: number
-  reapproach_checked: number
-  reapproach_candidates: number
-  reapproach_queued: number
-}
-
-function supplyLines(s: Supply): string {
-  const ownerLine = s.owner_searched
-    ? `Owner finder today: searched ${s.owner_searched}, found ${s.owner_found} decision makers`
-    : 'Owner finder today: no search ran (out of free Firecrawl credits, nothing left to search, or the 11:30 UTC job failed)'
-  const reapproachLine = s.reapproach_checked || s.reapproach_queued
-    ? `Re-approach today: checked ${s.reapproach_checked} old businesses, ${s.reapproach_candidates} owner candidates, ${s.reapproach_queued} owners queued`
-    : 'Re-approach today: nothing checked (all old businesses already checked, or the 12:00 UTC job failed)'
-  return [
-    `New prospects found today: ${s.added_today} (${s.added_today_named} with a named contact, ${s.added_today_from_hunter} from Hunter)`,
-    ownerLine,
-    reapproachLine,
-    `Named prospects waiting for a first email: ${s.ready_to_send}`,
-  ].join('\n')
-}
-
-async function sendNotificationEmail(
-  total_sent: number,
-  total_failed: number,
-  by_template: { template_type: string; sent: number; failed: number }[],
-  last_sent_at: string | null,
-  date: string,
-  supply: Supply,
-  manual: { text: string; failed: boolean; newReply: boolean },
-  crm: { text: string; failed: boolean; rampPaused?: boolean }
-): Promise<void> {
+async function sendNotificationEmail(i: DailyEmailInput): Promise<void> {
   const apiKey = process.env.RESEND_CONFIRMATION_API_KEY
   if (!apiKey) throw new Error('RESEND_CONFIRMATION_API_KEY not configured')
-
-  const noActivity = total_sent === 0 && total_failed === 0
-  const flag = (manual.failed ? '⚠️ Pitch sync failed · ' : manual.newReply ? 'New reply to a hand-sent pitch · ' : '')
-    + (crm.failed ? '⚠️ Notion sync failed · ' : '')
-    + (crm.rampPaused ? '⚠️ Gmail sending paused · ' : '')
-  const syncText = `${manual.text}\n\n${crm.text}`
-  const subject = noActivity
-    ? `Outreach: ${flag}⚠️ No sends today · ${date}`
-    : `Outreach: ${flag}${total_sent} sent today · ${date}`
-
-  const lastSentLine = last_sent_at
-    ? `Last send: ${new Date(last_sent_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York', timeZoneName: 'short' })}`
-    : 'No successful sends recorded'
-
-  const breakdownRows = by_template
-    .map((t) => `${TEMPLATE_LABELS[t.template_type] ?? t.template_type}: ${t.sent} sent${t.failed > 0 ? `, ${t.failed} failed` : ''}`)
-    .join('\n')
-
-  const body = noActivity
-    ? `No outreach emails were sent today (${date}).\n\nThe 2pm UTC cron may not have run, or there were no prospects queued.\n\n${supplyLines(supply)}\n\n${syncText}\n\nCheck the dashboard: https://outreach-tool-inky.vercel.app`
-    : `Date: ${date}\nSent: ${total_sent}\nFailed: ${total_failed}\n${lastSentLine}\n\nBreakdown:\n${breakdownRows}\n\n${supplyLines(supply)}\n\n${syncText}\n\nDashboard: https://outreach-tool-inky.vercel.app`
+  const report = buildDailyReport(i)
 
   const res = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -96,8 +33,9 @@ async function sendNotificationEmail(
     body: JSON.stringify({
       from: 'Max Wexley <maxwexley@wexadvisory.com>',
       to: 'maxwexley@wexadvisory.com',
-      subject,
-      text: body,
+      subject: dailySubject(i),
+      html: renderReportHtml(report),
+      text: renderReportText(report),
     }),
   })
 
@@ -189,13 +127,14 @@ export async function GET(req: NextRequest) {
     // Hand-sent Gmail pitches (lib/manual-sync.ts): sync them now so this email carries their state. A failure
     // goes into the subject and body, and the route returns 500, so it is never silent.
     // Capped at 25 s so a slow Gmail can never stop this email from going out (maxDuration 60).
-    const manual = { text: '', failed: false, newReply: false }
+    const manual: DailyEmailInput['manual'] = { text: '', failed: false, newReply: false }
     try {
       const rows = await Promise.race([
         (async () => syncManualPitches(sb, await getGmailAccessToken(), true))(),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 25 s')), 25_000)),
       ])
       manual.text = manualSummaryLines(rows)
+      manual.rows = rows
       manual.newReply = rows.some((r) => r.new_reply)
     } catch (err) {
       manual.failed = true
@@ -205,32 +144,34 @@ export async function GET(req: NextRequest) {
     // Same rule: a failure goes into the subject and the route returns 500. Capped at 20 s.
     // Gmail sending ramp (lib/send-ramp.ts): state line in the body; a pause goes into the subject.
     let rampPaused = false
+    let ramp: DailyEmailInput['ramp']
     if (process.env.SEND_VIA === 'gmail') {
       try {
         const r = await loadRamp(sb)
         const s = STAGES[r.stage - 1]
         rampPaused = !!r.paused_at
-        manual.text = `${r.paused_at ? `GMAIL SENDING PAUSED since ${r.paused_at.slice(0, 10)}: ${r.pause_reason}` : `Gmail sending: stage ${r.stage} of 4 (${s.lo}-${s.hi}/day), stage started ${r.stage_started_on}`}\n\n${manual.text}`
+        ramp = { paused: rampPaused, line: r.paused_at ? `Gmail sending paused since ${r.paused_at.slice(0, 10)}: ${r.pause_reason}` : `Stage ${r.stage} of 4 (${s.lo} to ${s.hi} a day), since ${r.stage_started_on}` }
       } catch (err) {
         rampPaused = true
-        manual.text = `Gmail ramp state could not be read: ${err instanceof Error ? err.message : 'Unknown'}\n\n${manual.text}`
+        ramp = { paused: true, line: `Gmail warm-up state could not be read: ${err instanceof Error ? err.message : 'Unknown'}` }
       }
     }
-    const crm = { text: '', failed: false, rampPaused }
+    const crm: DailyEmailInput['crm'] = { text: '', failed: false, rampPaused }
     try {
       const r = await Promise.race([
         syncNotionCrm(sb, true),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timed out after 20 s')), 20_000)),
       ])
       crm.text = r.summary
+      crm.result = r
     } catch (err) {
       crm.failed = true
       crm.text = `Notion CRM sync FAILED: ${err instanceof Error ? err.message : 'Unknown'}`
     }
     try {
-      await sendNotificationEmail(total_sent, total_failed, by_template, last_sent_at, date, supply, manual, crm)
+      await sendNotificationEmail({ total_sent, total_failed, by_template, last_sent_at, date, supply, manual, crm, ramp })
       if (manual.failed || crm.failed) return NextResponse.json({ ...payload, notified: true, manual_sync_error: manual.failed ? manual.text : undefined, crm_sync_error: crm.failed ? crm.text : undefined }, { status: 500 })
-      return NextResponse.json({ ...payload, notified: true, manual: manual.text, crm: crm.text })
+      return NextResponse.json({ ...payload, notified: true, ramp: ramp?.line, manual: manual.text, crm: crm.text })
     } catch (err) {
       return NextResponse.json(
         { ...payload, notified: false, notify_error: err instanceof Error ? err.message : 'Unknown' },

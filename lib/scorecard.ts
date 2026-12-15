@@ -1,11 +1,12 @@
 // Pure numbers for the Monday cold-email scorecard (app/api/scorecard does the I/O and the email).
-// No imports, so it runs under plain `node` (type stripping): see scripts/scorecard.test.mts.
+// Type-only imports, so it still runs under plain `node` (type stripping): see scripts/scorecard.test.mts.
 //
 // Rules (aios SCORECARD GO, Max approved 2026-12-09):
 // - A reply's meaning: Max's Notion stage wins (Proposal sent / Active / Won = interested; Lost = not interested),
 //   otherwise the reply-scan tag (rule or Claude Haiku). A reply with neither is "untagged": counted, never guessed.
 // - Every breakdown shows its sample size. Below MIN_N first emails a row is labelled directional.
 // - Kill rule: at 300 first emails, fewer than 1 interested reply per 100 first emails = stop the campaign.
+import type { Need, Report, Section } from './report-email'
 
 export const MIN_N = 30
 export const KILL_AT = 300
@@ -135,5 +136,89 @@ export function buildScorecard(ps: ScoreProspect[], sends: ScoreSend[], runs: Sc
       })),
       topReasons: [...reasons.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6),
     },
+  }
+}
+
+// ---- Email: the scorecard in the shared report layout (lib/report-email.ts) ----
+// Kept in this file so the Node table tests can import it without a bundler.
+
+export type SearchDay = { day: string; searches: number; founders: number; candidates: number; imported: number }
+
+const OPENER: Record<string, string> = { sold_out: 'Products sold out', sizes_out: 'Sizes or options sold out', none: 'No finding', unknown: 'Not recorded' }
+const STEP: Record<string, string> = { initial: 'First email', followup1: 'Follow-up 1', followup2: 'Follow-up 2' }
+const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 1000) / 10}%` : '-')
+const short = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+export function scorecardSubject(s: Scorecard): string {
+  const f = s.funnel, k = s.kill
+  return `Cold email scorecard: ${f.emailed} sent, ${f.replied} repl${f.replied === 1 ? 'y' : 'ies'}, ${f.interested} interested${k.met ? ' - KILL RULE MET' : k.evaluated ? '' : ` (${k.remaining} to the ${KILL_AT} read)`}`
+}
+
+function splitSection(heading: string, rows: Row[], label: (k: string) => string = cap): Section | null {
+  if (!rows.length) return null
+  const allSmall = rows.every((r) => r.directional)
+  return {
+    heading,
+    table: { columns: ['', 'Sent', 'Replied', 'Interested'], rows: rows.map((r) => [label(r.key), r.emailed, `${r.replies} (${pct(r.replies, r.emailed)})`, r.interested]) },
+    note: allSmall ? `Every row is under ${MIN_N} first emails, so read these as hints, not results.` : rows.some((r) => r.directional) ? `Rows under ${MIN_N} first emails are hints only.` : undefined,
+  }
+}
+
+export function buildScorecardReport(campaign: string, s: Scorecard, searchDays: SearchDay[], now = new Date()): Report {
+  const f = s.funnel, k = s.kill, m = s.meanings
+  const needs: Need[] = []
+  if (k.met) needs.push({ text: `Kill rule met: ${k.interested} interested in ${k.emailed} first emails (${k.per100} per 100, the rule is under ${KILL_PER_100}). Stop this campaign or change the offer.` })
+  if (m.untagged) needs.push({ text: `${m.untagged} repl${m.untagged === 1 ? 'y is' : 'ies are'} untagged because the automatic read failed. Read ${m.untagged === 1 ? 'it' : 'them'} in Gmail and set the Notion stage.` })
+  if (m.unclear) needs.push({ text: `${m.unclear} repl${m.unclear === 1 ? 'y' : 'ies'} the automatic read called unclear. Worth a look in Gmail.` })
+  const bounceRate = f.emailed ? f.bounced / f.emailed : 0
+  if (bounceRate > 0.03) needs.push({ text: `Bounce rate is ${pct(f.bounced, f.emailed)}, above 3%, which risks your sender reputation. Check the email-finding step.` })
+  const lastRun = s.prospecting.runs[0]
+  if (lastRun && lastRun.added < 10) needs.push({ text: `The last prospecting run added ${lastRun.added} stores, and the send ramp needs 10 a week.` })
+
+  const headline = k.met
+    ? `Kill rule met at ${k.emailed} first emails: ${k.interested} interested.`
+    : k.evaluated
+      ? `Kill rule passed at ${k.emailed} first emails with ${k.per100} interested per 100. Keep going.`
+      : `${k.emailed} of ${KILL_AT} first emails sent, ${f.replied} repl${f.replied === 1 ? 'y' : 'ies'}, ${f.interested} interested so far.`
+
+  const facts: string[] = []
+  if (!k.evaluated) facts.push(`The kill rule is read at ${KILL_AT} first emails${k.weeksLeft != null ? `, about ${k.weeksLeft} week${k.weeksLeft === 1 ? '' : 's'} away at last week's pace of ${s.sentLast7}` : ', and nothing was sent in the last 7 days'}.`)
+  const splits = [...s.byCategory, ...s.byOpener, ...s.byKeyword]
+  if (splits.length && splits.every((r) => r.directional)) facts.push(`Every split below is under ${MIN_N} first emails, so none is a signal yet. Don't change the email based on them.`)
+  if (!lastRun && !searchDays.length) facts.push('No prospecting runs recorded yet.')
+
+  const sections: Section[] = []
+  if (facts.length) sections.push({ heading: 'What it says', bullets: facts })
+  sections.push({ heading: 'Funnel', rows: [
+    { label: 'Found (in the campaign)', value: f.found }, { label: 'Held at review', value: f.held }, { label: 'Queued', value: f.queued },
+    { label: 'Emailed (first email)', value: f.emailed }, { label: 'Replied', value: f.replied }, { label: 'Interested', value: f.interested, tone: f.interested ? 'good' : undefined },
+    { label: 'Proposal or later (Notion)', value: f.deals, tone: f.deals ? 'good' : undefined },
+  ] })
+  sections.push({ heading: 'Replies by meaning', rows: [
+    { label: 'Interested', value: m.interested }, { label: 'Not interested', value: m.not_interested }, { label: 'Wrong person', value: m.wrong_person },
+    { label: 'Auto-reply', value: m.auto_reply }, { label: 'Unclear', value: m.unclear, tone: m.unclear ? 'warn' : undefined }, { label: 'Untagged', value: m.untagged, tone: m.untagged ? 'warn' : undefined },
+    { label: 'Opted out', value: f.optedOut }, { label: 'Bounced', value: f.bounced, tone: bounceRate > 0.03 ? 'bad' : undefined },
+  ], note: 'Meaning comes from your Notion stage when set (Proposal sent, Active, Won = interested; Lost = not interested), otherwise from the automatic read.' })
+  sections.push({ heading: 'By email in the sequence', table: { columns: ['', 'Sent', 'Replies after it'], rows: s.byStep.map((x) => [STEP[x.step] ?? x.step, x.sent, `${x.replies} (${pct(x.replies, x.sent)})`]) } })
+  for (const sec of [splitSection('By category', s.byCategory), splitSection('By opener (what the first email quoted)', s.byOpener, (key) => OPENER[key] ?? cap(key)), splitSection('By search keyword', s.byKeyword)]) if (sec) sections.push(sec)
+  if (s.prospecting.runs.length) sections.push({ heading: 'Prospecting runs', table: { columns: ['Run', 'Searches', 'Added', 'Passed review'], rows: s.prospecting.runs.map((r) => [short(r.day), r.searches, r.added, r.reviewPass]) } })
+  if (searchDays.length) sections.push({ heading: 'Founder searches by day', table: { columns: ['Day', 'Searches', 'Founders', 'Passed', 'Added'], rows: searchDays.map((d) => [short(d.day), d.searches, d.founders, d.candidates, d.imported]) } })
+  if (s.prospecting.topReasons.length) sections.push({ heading: 'Why stores were dropped (last 4 runs)', rows: s.prospecting.topReasons.map(([r, n]) => ({ label: cap(r), value: n })) })
+
+  return {
+    agent: `Cold email scorecard: ${campaign}`,
+    date: now.toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' }),
+    status: k.met ? 'problem' : needs.length ? 'attention' : 'ok',
+    headline,
+    needs,
+    stats: [
+      { label: 'First emails sent', value: `${k.emailed} of ${KILL_AT}` },
+      { label: 'Replies', value: f.replied, note: pct(f.replied, f.emailed) },
+      { label: 'Interested', value: f.interested },
+      { label: 'Sent in the last 7 days', value: s.sentLast7 },
+    ],
+    sections,
+    footer: 'Sent by the outreach engine every Monday. All time for this campaign: first emails, replies and Notion stages as of this morning.',
   }
 }

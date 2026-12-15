@@ -1,5 +1,6 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { getGmailAccessToken } from '@/lib/dmarc/gmail-auth'
+import { renderReportHtml, renderReportText, type Need, type Report, type Section } from '@/lib/report-email'
 
 // Weekly readout of whether emailing named decision makers (owner-finder contacts) gets replies, against the other
 // named contacts sent since the named-contact rule went live (2026-10-07). reply-scan records replies on the
@@ -43,7 +44,6 @@ function cohort(label: string, rows: Row[]): Cohort {
 }
 
 const per100 = (n: number, d: number) => (d ? ((100 * n) / d).toFixed(1) : '-')
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
 async function latestReplyText(token: string, email: string): Promise<string> {
   const q = encodeURIComponent(`from:${email} -in:sent newer_than:90d`)
@@ -57,12 +57,12 @@ async function latestReplyText(token: string, email: string): Promise<string> {
     headers: { Authorization: `Bearer ${token}` },
   })
   if (!msg.ok) throw new Error(`Gmail read failed for ${email}: ${msg.status}`)
-  // Gmail snippets arrive HTML-escaped; decode so esc() below escapes exactly once.
+  // Gmail snippets arrive HTML-escaped; decode so the report renderer escapes exactly once.
   const snippet = ((await msg.json()) as { snippet?: string }).snippet ?? ''
   return snippet.replace(/&(amp|lt|gt|quot|#39);/g, (_m, e: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[e]!))
 }
 
-export type OwnerReplyReport = { subject: string; html: string; owner: Omit<Cohort, "replies">; reapproach: Omit<Cohort, "replies">; origami: Omit<Cohort, "replies">; other: Omit<Cohort, "replies"> }
+export type OwnerReplyReport = { subject: string; html: string; text: string; owner: Omit<Cohort, "replies">; reapproach: Omit<Cohort, "replies">; origami: Omit<Cohort, "replies">; other: Omit<Cohort, "replies"> }
 
 export async function buildOwnerReplyReport(sb: SupabaseClient): Promise<OwnerReplyReport> {
   const { data, error } = await sb
@@ -86,45 +86,53 @@ export async function buildOwnerReplyReport(sb: SupabaseClient): Promise<OwnerRe
   const queuedOwners = rows.filter(r => isOwner(r) && r.status === 'queued').length
 
   const token = owner.replies.length || reapproach.replies.length || origami.replies.length || other.replies.length ? await getGmailAccessToken() : ''
-  const replyItems = async (c: Cohort) => {
+  const replyBullets = async (c: Cohort) => {
     const items: string[] = []
     for (const r of c.replies) {
       const text = await latestReplyText(token, r.email)
-      items.push(`<li><b>${esc(r.contact_name ?? '')}</b>, ${esc(r.business_name)} &lt;${esc(r.email)}&gt;<br><i>${esc(text)}</i></li>`)
+      items.push(`${r.contact_name ?? ''}, ${r.business_name} <${r.email}>: "${text}"`)
     }
-    return items.length ? `<ul>${items.join('')}</ul>` : '<p>None yet.</p>'
+    return items
   }
 
   const remaining = Math.max(0, DECISION_SAMPLE - owner.sent)
-  const decision = remaining
-    ? `<p><b>Not ready to decide.</b> ${owner.sent} owner-finder first emails are out; the call needs ${DECISION_SAMPLE}. ` +
-      `${queuedOwners} more owner-finder contacts are queued, so about ${remaining} to go.</p>`
-    : `<p><b>Ready to decide.</b> ${owner.sent} owner-finder first emails are out. Count the replies below that are genuinely interested. ` +
+  const needs: Need[] = remaining ? [] : [{
+    text: `Ready to decide: ${owner.sent} owner-finder first emails are out. Count the genuinely interested replies below. ` +
       `2 or more per 100 sent: buy Firecrawl Hobby ($19/mo, about 165 owner lookups a month). 0 or 1: stay on the free tier ` +
-      `and look at the offer and the email copy, because finding the right person is no longer the problem.</p>`
-
-  const row = (c: Cohort) =>
-    `<tr><td>${c.label}</td><td>${c.sent}</td><td>${c.replied}</td><td>${c.optedOut}</td><td>${c.replied - c.optedOut}</td>` +
-    `<td>${per100(c.replied - c.optedOut, c.sent)}</td><td>${c.bounced}</td></tr>`
-
-  const html = `
-    <div style="font-family:sans-serif;font-size:14px;line-height:1.5">
-    <h2>Owner reply check</h2>
-    ${decision}
-    <table style="border-collapse:collapse" cellpadding="6" border="1">
-      <tr style="background:#f3f3f3"><th>Group</th><th>First emails</th><th>Replies</th><th>Opt-outs</th><th>Other replies</th><th>Other replies per 100</th><th>Bounced</th></tr>
-      ${row(owner)}${row(reapproach)}${row(origami)}${row(other)}
-    </table>
-    <p style="color:#666">"Other replies" are every reply that was not an opt-out. Interested or not is your call; the text is below.</p>
-    <h3>Owner-finder replies</h3>${await replyItems(owner)}
-    <h3>Re-approach replies</h3>${await replyItems(reapproach)}
-    <h3>Origami import replies</h3>${await replyItems(origami)}
-    <h3>Other named replies</h3>${await replyItems(other)}
-    <p style="color:#666">Sent every Thursday at 14:30 UTC by /api/owner-reply-check. No email on a Thursday means it did not run.</p>
-    </div>`
+      `and look at the offer and the email copy, because finding the right person is no longer the problem.`,
+  }]
+  const cohorts = [owner, reapproach, origami, other]
+  const sections: Section[] = [
+    { heading: 'Replies by group', table: { columns: ['Group', 'Sent', 'Other replies', 'Per 100'], rows: cohorts.map((c) => [c.label, c.sent, c.replied - c.optedOut, per100(c.replied - c.optedOut, c.sent)]) },
+      note: '"Other replies" are every reply that was not an opt-out. Interested or not is your call; the text is below.' },
+    { heading: 'Opt-outs and bounces', table: { columns: ['Group', 'Replies', 'Opt-outs', 'Bounced'], rows: cohorts.map((c) => [c.label, c.replied, c.optedOut, c.bounced]) } },
+  ]
+  for (const [heading, c] of [['Owner-finder replies', owner], ['Re-approach replies', reapproach], ['Origami import replies', origami], ['Other named replies', other]] as const) {
+    const items = await replyBullets(c)
+    sections.push({ heading, bullets: items.length ? items : ['None yet.'] })
+  }
+  const report: Report = {
+    agent: 'Owner reply check',
+    date: new Date().toLocaleDateString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric' }),
+    status: remaining ? 'ok' : 'attention',
+    headline: remaining
+      ? `Not ready to decide: ${owner.sent} of ${DECISION_SAMPLE} owner-finder first emails are out, ${queuedOwners} more queued.`
+      : `Ready to decide on Firecrawl: ${owner.sent} owner-finder first emails are out.`,
+    needs,
+    stats: [
+      { label: 'Owner-finder emails out', value: owner.sent, note: `the call needs ${DECISION_SAMPLE}` },
+      { label: 'Owner replies, not opt-outs', value: owner.replied - owner.optedOut },
+      { label: 'Owner replies per 100', value: per100(owner.replied - owner.optedOut, owner.sent) },
+      { label: 'Owners queued', value: queuedOwners },
+    ],
+    sections,
+    footer: 'Sent every Thursday at 14:30 UTC by /api/owner-reply-check. No email on a Thursday means it did not run.',
+  }
+  const html = renderReportHtml(report)
+  const text = renderReportText(report)
 
   const subject = `Owner reply check: ${owner.sent} owner emails out, ${owner.replied - owner.optedOut} non-opt-out replies` +
     (remaining ? '' : ' - ready to decide')
   const strip = (c: Cohort) => ({ label: c.label, sent: c.sent, replied: c.replied, optedOut: c.optedOut, bounced: c.bounced })
-  return { subject, html, owner: strip(owner), reapproach: strip(reapproach), origami: strip(origami), other: strip(other) }
+  return { subject, html, text, owner: strip(owner), reapproach: strip(reapproach), origami: strip(origami), other: strip(other) }
 }
